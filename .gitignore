@@ -1,0 +1,32 @@
+# Configurações e segredos
+.env
+.env.*
+!.env.example
+
+# Banco de dados
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Arquivos enviados e armazenamento
+storage/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.venv/
+venv/
+env/
+
+# Logs
+*.log
+
+# Editor
+.vscode/
+.idea/
+
+# Sistema operacional
+.DS_Store
+Thumbs.db

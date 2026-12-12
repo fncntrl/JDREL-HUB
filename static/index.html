@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0b0f15" />
+  <title>JDREL HUB · Suporte IA</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="loginView" class="login-shell hidden">
+    <div class="login-art">
+      <div class="login-orbit orbit-one"></div><div class="login-orbit orbit-two"></div>
+      <div class="login-brand"><span class="brand-mark">JD</span><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
+      <div class="login-message"><span class="eyebrow">ASSISTENTE DE SUPORTE TÉCNICO</span><h1>Atendimentos mais inteligentes.<br><em>Registros mais completos.</em></h1><p>Capture, compreenda e documente atendimentos em um único lugar.</p></div>
+      <div class="login-foot">Plataforma interna · Ambiente seguro</div>
+    </div>
+    <div class="login-form-side">
+      <form id="loginForm" class="login-card">
+        <div class="mobile-brand"><span class="brand-mark">JD</span><b>JDREL HUB</b></div>
+        <span class="eyebrow">BEM-VINDO DE VOLTA</span>
+        <h2>Acessar plataforma</h2>
+        <p class="muted">Entre com seu usuário e senha corporativos.</p>
+        <label>Usuário<input id="loginUser" name="username" autocomplete="username" placeholder="Seu usuário" required /></label>
+        <label>Senha<input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Sua senha" required /></label>
+        <div id="loginError" class="form-error hidden"></div>
+        <button class="btn btn-primary btn-block" type="submit">Entrar na plataforma <span>→</span></button>
+        <small class="login-security"><span class="dot dot-green"></span> Conexão protegida por sessão autenticada</small>
+      </form>
+    </div>
+  </div>
+
+  <div id="appView" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand"><span class="brand-mark">JD</span><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
+      <div class="nav-label">ATENDIMENTO</div>
+      <button class="nav-item" disabled aria-label="Chat IA ainda não disponível"><span class="nav-icon">▤</span> Chat IA</button>
+      <button class="nav-item" data-view="knowledge"><span class="nav-icon">▣</span> Base de Procedimentos <span class="nav-count" id="knowledgeCount">0</span></button>
+      <button class="nav-item active" data-view="support"><span class="nav-icon orange">◉</span> Suporte IA Web</button>
+      <button class="nav-item" data-view="macros"><span class="nav-icon">ϟ</span> Macros da Equipe</button>
+      <div class="nav-label nav-spaced">GESTÃO & CONTA</div>
+      <button class="nav-item admin-only" data-view="settings"><span class="nav-icon">⚙</span> Chaves API & Conta</button>
+      <button class="nav-item" data-view="history"><span class="nav-icon">◷</span> Histórico</button>
+      <button class="nav-item" data-view="guide"><span class="nav-icon">ⓘ</span> Manual & Guia</button>
+      <div class="sidebar-user"><div class="user-avatar" id="userAvatar">US</div><div class="user-details"><b id="sidebarUser">Usuário</b><small id="sidebarRole">TÉCNICO</small></div><button id="logoutBtn" class="logout-btn" title="Sair">↪</button></div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar"><div><h1 id="pageTitle">Suporte IA Web</h1><p id="pageSubtitle">Capture tela/áudio, gere registros padronizados SGD e acompanhe seu histórico</p></div><div class="topbar-right"><span id="groqBadge" class="service-badge"><i></i> GROQ · não configurada</span><span id="geminiBadge" class="service-badge"><i></i> GEMINI · não configurado</span><span class="domain-chip">⌁ jdrel-hub · ambiente interno</span><button class="mobile-menu" id="mobileMenuBtn">☰</button></div></header>
+
+      <section id="supportView" class="view-section">
+        <div class="workspace-grid">
+          <section class="panel capture-panel">
+            <div class="panel-heading"><div><span class="section-kicker">01 · CAPTURA E ANÁLISE</span><h2>Atendimento em andamento</h2><p>Compartilhe sua tela e registre as duas fontes de áudio.</p></div><span id="captureState" class="state-pill state-idle"><i></i> Não iniciado</span></div>
+            <div class="capture-actions"><button id="startBtn" class="btn btn-primary"><span class="btn-symbol">▶</span> INICIAR ATENDIMENTO</button><button id="stopBtn" class="btn btn-danger" disabled><span>■</span> Encerrar</button></div>
+            <div class="capture-meta"><div class="meta-item"><span>Tempo de atendimento</span><b id="timer">00:00:00</b></div><div class="meta-item"><span>Quadros capturados</span><b id="frameCount">0</b></div><label class="save-video-check"><input type="checkbox" id="saveScreenVideo" /> Salvar vídeo da tela</label></div>
+            <div class="status-grid">
+              <div class="status-card"><span class="status-icon">▣</span><div><small>GoTo / Sistema</small><b id="systemStatus" class="status-off">INATIVO</b></div><span id="systemDot" class="status-dot"></span></div>
+              <div class="status-card"><span class="status-icon">♬</span><div><small>Microfone</small><b id="micStatus" class="status-off">INATIVO</b></div><span id="micDot" class="status-dot"></span></div>
+              <div class="status-card"><span class="status-icon">▧</span><div><small>Captura de tela</small><b id="screenStatus" class="status-off">INATIVA</b></div><span id="screenDot" class="status-dot"></span></div>
+              <div class="status-card"><span class="status-icon">◉</span><div><small>Gravação</small><b id="recordStatus" class="status-off">PARADA</b></div><span id="recordDot" class="status-dot"></span></div>
+            </div>
+            <div class="screen-preview-wrap"><div class="subheading"><b>Pré-visualização da tela</b><span id="screenSourceLabel">Aguardando compartilhamento</span></div><div class="screen-preview" id="screenPreview"><div class="preview-placeholder"><div class="preview-icon">▧</div><b>Nenhuma tela compartilhada</b><span>Clique em “Iniciar atendimento” para selecionar monitor, janela ou guia.</span></div><video id="screenVideo" autoplay muted playsinline class="hidden"></video></div><div class="capture-hint">ⓘ O navegador abrirá a janela nativa de compartilhamento. Marque “compartilhar áudio” quando essa opção estiver disponível.</div></div>
+            <div class="audio-sources">
+              <div class="audio-source source-client"><div class="audio-label"><span class="audio-indicator">♫</span><div><b>ÁUDIO DO CLIENTE (SISTEMA)</b><small id="clientAudioInfo">Aguardando fonte de áudio do compartilhamento</small></div><span id="clientAudioPill" class="mini-pill muted-pill">INATIVO</span></div><audio id="clientAudioPreview" controls class="hidden"></audio></div>
+              <div class="audio-source source-tech"><div class="audio-label"><span class="audio-indicator">♩</span><div><b>ÁUDIO DO TÉCNICO (MICROFONE)</b><small id="techAudioInfo">Aguardando permissão do microfone</small></div><span id="techAudioPill" class="mini-pill muted-pill">INATIVO</span></div><audio id="techAudioPreview" controls class="hidden"></audio></div>
+            </div>
+            <div class="transcription-block"><div class="subheading"><b>Transcrição / Notas do Atendimento</b><span id="transcriptionStatus">Aguardando início</span></div><div id="transcriptList" class="transcript-list"><div class="empty-state"><span>✎</span><b>A transcrição aparecerá aqui</b><small>As falas do cliente e do técnico serão identificadas pela origem do áudio.</small></div></div><label class="notes-label" for="technicianNotes">Notas complementares do técnico <small>(opcional — para fatos que não ficaram audíveis ou visíveis)</small></label><textarea id="technicianNotes" class="notes-area" rows="3" placeholder="Informe observações confirmadas, testes realizados ou resultado que não tenha sido capturado..."></textarea></div>
+          </section>
+
+          <section class="panel ai-panel">
+            <div class="panel-heading"><div><span class="section-kicker">02 · INTELIGÊNCIA ARTIFICIAL</span><h2>Análise e registro SGD</h2><p>Consolidação de contexto, evidências e procedimentos.</p></div><span id="aiState" class="state-pill state-idle"><i></i> Aguardando dados</span></div>
+            <div class="ai-step"><div class="step-number">1</div><div class="step-copy"><b>Análise contextual do atendimento</b><small>Groq organiza a transcrição; Gemini cruza o relato com os quadros da tela.</small></div><button id="analyzeBtn" class="btn btn-secondary" disabled>Analisar atendimento</button></div>
+            <div id="analysisResult" class="analysis-result"><div class="empty-state compact"><span>✧</span><b>A análise será exibida aqui</b><small>Finalize ou inicie a captura e reúna evidências para analisar.</small></div></div>
+            <div class="knowledge-section"><div class="subheading"><div><b>PROCEDIMENTOS RELACIONADOS — CENTRAL DE SOLUÇÕES</b><small id="knowledgeSourceText">Base local ainda não sincronizada</small></div><span class="source-count" id="articleCount">0 encontrados</span></div><div id="articleList" class="article-list"><div class="knowledge-empty">Os artigos encontrados serão exibidos aqui. Nenhum procedimento será inventado.</div></div></div>
+            <div class="sgd-section"><div class="sgd-header"><div><span class="section-kicker">03 · DOCUMENTAÇÃO</span><h3>Registro SGD (Procedimento Realizado)</h3></div><span id="sgdState" class="state-pill state-idle"><i></i> Não gerado</span></div><button id="generateBtn" class="btn btn-primary btn-generate" disabled>✦ GERAR REGISTRO SGD</button><textarea id="sgdOutput" class="sgd-output" placeholder="O procedimento de resolução pronto para colar no SGD aparecerá aqui (sem repetir a dúvida)..."></textarea><div class="sgd-actions"><button id="copyBtn" class="btn btn-secondary" disabled>Copiar</button><button id="shortBtn" class="btn btn-quiet" disabled>Mais curto</button><button id="didacticBtn" class="btn btn-quiet" disabled>Mais didático</button><button id="validateBtn" class="btn btn-quiet" disabled>Validar Central</button><button id="versionsBtn" class="btn btn-quiet" disabled>Versões</button></div><div id="versionsPanel" class="versions-panel hidden"></div><div id="validationResult" class="validation-result hidden"></div></div>
+          </section>
+        </div>
+        <div class="bottom-note"><span>●</span> Revise o conteúdo gerado antes de inserir no SGD oficial. A IA sinaliza dados não confirmados em vez de presumir procedimentos ou resultados.</div>
+      </section>
+
+      <section id="historyView" class="view-section hidden">
+        <div class="page-card"><div class="page-card-head"><div><span class="section-kicker">REGISTROS SALVOS</span><h2>Histórico de atendimentos</h2><p>Atendimentos vinculados ao seu usuário.</p></div><button class="btn btn-secondary" id="refreshHistory">↻ Atualizar</button></div><div id="historyTable" class="history-table"><div class="loading-line">Carregando histórico…</div></div></div>
+      </section>
+
+      <section id="settingsView" class="view-section hidden">
+        <div class="page-card settings-card"><div class="page-card-head"><div><span class="section-kicker">ADMINISTRAÇÃO</span><h2>Integrações e configurações</h2><p>As chaves são armazenadas criptografadas no backend e nunca são devolvidas ao navegador.</p></div><span class="admin-tag">ADMIN</span></div>
+          <form id="settingsForm" class="settings-grid">
+            <label>Groq API Key <input id="groqKey" type="password" placeholder="Cole a chave para cadastrar ou substituir" autocomplete="new-password"/><small id="groqConfigured" class="field-help">Não configurada</small></label>
+            <label>Modelo de transcrição <input id="groqModel" value="whisper-large-v3-turbo"/><small class="field-help">Modelo atual da API Groq.</small></label>
+            <label>Google Gemini API Key <input id="geminiKey" type="password" placeholder="Cole a chave para cadastrar ou substituir" autocomplete="new-password"/><small id="geminiConfigured" class="field-help">Não configurada</small></label>
+            <label>Modelo Gemini <input id="geminiModel" value="gemini-3.8-flash"/><small class="field-help">Modelo multimodal para análise e geração.</small></label>
+            <label class="span-two">Endereço da Central de Soluções <input id="centralUrl" type="url" placeholder="https://..."/><small class="field-help">Endereço de referência. A consulta oficial exige API ou sincronização autorizada.</small></label>
+            <div class="settings-submit span-two"><button class="btn btn-primary" type="submit">Salvar configurações</button><span id="settingsMessage" class="muted"></span></div>
+          </form>
+          <div class="settings-divider"></div>
+          <div class="page-card-head compact-head"><div><h3>Base de procedimentos</h3><p>Importe artigos exportados ou autorizados da Central em TXT, Markdown ou JSON. A busca é feita somente nesses conteúdos importados.</p></div><span class="source-count" id="settingsKnowledgeCount">0 artigos</span></div>
+          <form id="knowledgeForm" class="import-row"><input id="knowledgeFile" type="file" accept=".txt,.md,.json" required/><button class="btn btn-secondary" type="submit">Importar base</button><span id="importMessage" class="muted"></span></form>
+          <div class="settings-divider"></div>
+          <div class="page-card-head compact-head"><div><h3>Usuários da plataforma</h3><p>Crie acessos para a equipe de suporte.</p></div></div>
+          <form id="userForm" class="user-create-row"><input id="newUsername" placeholder="Novo usuário" required/><input id="newPassword" type="password" minlength="10" placeholder="Senha (mín. 10 caracteres)" required/><select id="newRole"><option value="tecnico">Técnico</option><option value="admin">Administrador</option></select><button class="btn btn-secondary" type="submit">Criar usuário</button></form><div id="usersList" class="users-list"></div>
+          <div class="security-callout"><b>Segurança e produção</b><p>Este MVP armazena dados no disco local. Antes de uso com clientes reais, publique somente em HTTPS, restrinja o acesso, defina retenção dos arquivos, revise a política LGPD e configure backup/armazenamento privado. Não salve credenciais em variáveis expostas ao frontend.</p></div>
+        </div>
+      </section>
+
+      <section id="knowledgeView" class="view-section hidden"><div class="page-card"><div class="page-card-head"><div><span class="section-kicker">BASE IMPORTADA</span><h2>Base de procedimentos</h2><p>Conteúdos que foram importados por um administrador para consulta contextual.</p></div><button class="btn btn-secondary" data-view="settings">Gerenciar base</button></div><div id="knowledgePageList" class="article-list page-articles"></div></div></section>
+      <section id="macrosView" class="view-section hidden"><div class="page-card"><span class="section-kicker">EM DESENVOLVIMENTO</span><h2>Macros da equipe</h2><p class="muted">A área está reservada para modelos de resposta padronizados. Nesta primeira versão, o foco está na captura, transcrição, análise e registro SGD.</p></div></section>
+      <section id="guideView" class="view-section hidden"><div class="page-card guide-card"><span class="section-kicker">GUIA RÁPIDO</span><h2>Como utilizar o Suporte IA</h2><ol><li>Cadastre as chaves Groq e Gemini em <b>Chaves API & Conta</b> (perfil administrador).</li><li>Importe artigos reais da Central de Soluções em TXT, Markdown ou JSON. A integração direta depende de API/exportação autorizada.</li><li>Clique em <b>Iniciar atendimento</b> e selecione a tela, janela ou guia na janela do navegador.</li><li>Marque a opção de compartilhar áudio do sistema quando o navegador apresentar essa opção. Conceda acesso ao microfone.</li><li>O sistema registra as duas fontes separadamente e envia trechos para transcrição conforme a gravação avança.</li><li>Encerre, aguarde o envio dos últimos trechos, inclua notas complementares e clique em analisar.</li><li>Gere o SGD, revise, edite e copie o texto para o sistema oficial.</li></ol><div class="security-callout"><b>Limitações importantes</b><p>A captura de áudio do sistema depende do navegador, sistema operacional e tipo de compartilhamento. O navegador não permite escolher um monitor por script: a seleção ocorre na janela nativa. A análise visual utiliza quadros amostrados (até 12 por atendimento nesta versão), não cada frame do vídeo. Se Groq/Gemini não estiverem configurados, a aplicação salva os dados locais, mas não simula a resposta das IAs.</p></div></div></section>
+    </main>
+  </div>
+  <div id="toastHost" class="toast-host" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
