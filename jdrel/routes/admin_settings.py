@@ -16,7 +16,7 @@ from jdrel.http_client import get_http_client
 from jdrel.schemas import KeyTestInput, MailTestInput, SettingsInput
 from jdrel.services.accounts import GOOGLE_CALLBACK_PATH, google_client_secret, google_enabled, public_base_url
 from jdrel.services.central import central_auto_search_enabled
-from jdrel.services.mailer import MailError, mail_configured, send_mail, smtp_settings
+from jdrel.services.mailer import MailError, disconnect_gmail, gmail_connected, gmail_sender, mail_configured, send_mail, smtp_settings
 from jdrel.services.gemini import gemini_model
 from jdrel.services.knowledge import knowledge_count
 from jdrel.settings_store import effective_setting, setting_get, setting_set, setting_source
@@ -43,6 +43,9 @@ def get_settings(
         "smtp_from": effective_setting("SMTP_FROM", "SMTP_FROM"),
         "smtp_password_configured": bool(mail["password"]),
         "mail_configured": mail_configured(),
+        # Envio pela API do Gmail (o Railway bloqueia SMTP); o token nunca volta.
+        "gmail_connected": gmail_connected(),
+        "gmail_sender": gmail_sender(),
         "groq_configured": bool(
             effective_setting(
                 "GROQ_API_KEY",
@@ -335,7 +338,7 @@ async def test_mail(
         raise HTTPException(status_code=400, detail="Informe para qual e-mail enviar o teste.")
 
     if not await run_in_threadpool(mail_configured):
-        raise HTTPException(status_code=400, detail="Preencha e salve o e-mail de envio e a senha de app antes de testar.")
+        raise HTTPException(status_code=400, detail="Conecte o Gmail (ou preencha e salve o SMTP) antes de testar.")
 
     try:
         await run_in_threadpool(
@@ -348,6 +351,18 @@ async def test_mail(
         raise HTTPException(status_code=400, detail=str(exc))
 
     return {"ok": True, "message": f"E-mail de teste enviado para {to}."}
+
+
+@router.post("/api/admin/settings/gmail-disconnect")
+def gmail_disconnect(
+    request: Request,
+    user: dict[str, str] = Depends(require_admin),
+):
+    """Esquece a conta Gmail conectada (e revoga a autorização no Google)."""
+    sender = gmail_sender()
+    disconnect_gmail()
+    write_audit(user["id"], "gmail_disconnected", None, sender)
+    return get_settings(request, user)
 
 
 @router.get("/api/status")

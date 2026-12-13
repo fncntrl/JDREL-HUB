@@ -9,6 +9,7 @@ async function boot() {
     const data = await api('/api/me');
     state.user = data.user;
     showApp();
+    if (loginUrl.gmailResult) showGmailResult(loginUrl.gmailResult);
   } catch (_) { showLogin(); }
 }
 boot();

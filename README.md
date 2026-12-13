@@ -89,10 +89,15 @@ Também é possível configurar `GEMINI_API_KEY` e `GEMINI_MODEL` no `.env`. O v
 
 Na tela de login, **Esqueci a senha** envia ao e-mail corporativo um link que vale 30 minutos e só funciona uma vez. Ao criar a senha nova, a pessoa já entra e as sessões abertas em outros lugares são encerradas. A resposta é sempre a mesma, exista ou não a conta (não revela quem tem cadastro).
 
-Para o envio funcionar, configure em **Painel › Integrações › E-mail de envio** (ou `SMTP_*` no `.env`):
-1. Uma conta remetente, ex.: `naoresponda@jdrel.com.br`, com a verificação em duas etapas ativa.
-2. Uma **senha de app** dessa conta (Conta Google › Segurança › Senhas de app). Servidor `smtp.gmail.com`, porta `587`.
-3. Salve e clique em **Enviar teste**.
+O mesmo envio de e-mail é usado na confirmação do cadastro com senha. Configure em **Painel › Integrações › E-mail de envio**:
+
+- **Gmail por HTTPS (use este no Railway, que bloqueia SMTP fora do plano Pro):**
+  1. No Google Cloud (mesmo projeto do Login com o Google), ative a **Gmail API** (APIs e serviços › Biblioteca › Gmail API › Ativar). Deixe a tela de consentimento como **Interno**.
+  2. No painel, clique em **Conectar Gmail** e autorize com a conta que vai enviar (ex.: `naoresponda@jdrel.com.br`). O site recebe só a permissão de **enviar** e guarda a autorização criptografada.
+  3. Clique em **Enviar teste**.
+- **SMTP (no seu PC):** uma conta remetente com verificação em duas etapas e uma **senha de app** (Conta Google › Segurança › Senhas de app). Servidor `smtp.gmail.com`, porta `587` (ou `SMTP_*` no `.env`).
+
+Com o Gmail conectado, ele tem prioridade sobre o SMTP.
 
 ## Importar procedimentos reais
 

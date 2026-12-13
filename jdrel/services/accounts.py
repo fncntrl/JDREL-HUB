@@ -30,6 +30,9 @@ GOOGLE_ISSUERS = {"accounts.google.com", "https://accounts.google.com"}
 
 GOOGLE_CALLBACK_PATH = "/api/auth/google/callback"
 
+# Permissão só de ENVIAR e-mails (não lê a caixa de entrada).
+GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
+
 
 class AuthFlowError(Exception):
     """Falha no login com o Google. `code` vai para a URL (?auth_error=)
@@ -104,26 +107,41 @@ def google_enabled() -> bool:
     return bool(google_client_id() and google_client_secret())
 
 
-def google_authorize_url(redirect_uri: str, state: str, nonce: str) -> str:
-    query = urlencode(
-        {
-            "client_id": google_client_id(),
-            "redirect_uri": redirect_uri,
-            "response_type": "code",
-            "scope": "openid email profile",
-            "state": state,
-            "nonce": nonce,
-            # Sugere só contas da empresa (o servidor confere de novo).
-            "hd": ALLOWED_EMAIL_DOMAIN,
-            "prompt": "select_account",
-            "access_type": "online",
-        }
-    )
-    return f"{GOOGLE_AUTH_URL}?{query}"
+def google_authorize_url(redirect_uri: str, state: str, nonce: str, gmail: bool = False) -> str:
+    """Página de login do Google. Com `gmail`, o administrador autoriza o
+    site a enviar e-mails pela conta dele (token de longa duração)."""
+    params = {
+        "client_id": google_client_id(),
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": state,
+        "nonce": nonce,
+        # Sugere só contas da empresa (o servidor confere de novo).
+        "hd": ALLOWED_EMAIL_DOMAIN,
+        "prompt": "select_account",
+        "access_type": "online",
+    }
+
+    if gmail:
+        params.update(
+            scope=f"openid email {GMAIL_SEND_SCOPE}",
+            # offline + consent: o Google devolve o refresh_token mesmo que a
+            # conta já tenha autorizado antes.
+            access_type="offline",
+            prompt="consent select_account",
+        )
+
+    return f"{GOOGLE_AUTH_URL}?{urlencode(params)}"
 
 
 async def exchange_google_code(code: str, redirect_uri: str) -> str:
     """Troca o código devolvido pelo Google pelo id_token da conta."""
+    return str((await exchange_google_code_full(code, redirect_uri))["id_token"])
+
+
+async def exchange_google_code_full(code: str, redirect_uri: str) -> dict[str, Any]:
+    """Resposta completa da troca do código (id_token, refresh_token, scope)."""
     try:
         response = await get_http_client().post(
             GOOGLE_TOKEN_URL,
@@ -149,7 +167,7 @@ async def exchange_google_code(code: str, redirect_uri: str) -> str:
     if response.status_code != 200 or not id_token:
         raise AuthFlowError("google_invalid")
 
-    return str(id_token)
+    return data
 
 
 async def verify_google_credential(credential: str, nonce: str) -> dict[str, Any]:

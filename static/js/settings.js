@@ -13,6 +13,7 @@ async function loadSettings() {
     $('smtpUser').value = data.smtp_user || '';
     $('smtpFrom').value = data.smtp_from || '';
     $('smtpPasswordState').textContent = data.smtp_password_configured ? 'Cadastrada (não é exibida)' : 'Não cadastrada';
+    renderGmail(data);
     if (!$('mailTestTo').value) $('mailTestTo').value = state.user?.email || '';
     $('centralUrl').value = data.central_url;
     $('centralAutoSearch').checked = data.central_auto_search !== false;
@@ -53,6 +54,38 @@ $('settingsForm').addEventListener('submit', async (event) => {
     toast('Integrações atualizadas com armazenamento protegido no backend.', 'success');
   } catch (error) { $('settingsMessage').textContent = error.message; toast(error.message, 'error'); }
 });
+// Envio pelo Gmail (HTTPS): conta conectada ou botão para conectar.
+function renderGmail(data) {
+  const on = Boolean(data.gmail_connected);
+  $('gmailState').textContent = on ? `✓ Enviando pelo Gmail de ${data.gmail_sender}` : (data.google_enabled ? 'Gmail não conectado' : 'Configure o Login com o Google acima para conectar o Gmail');
+  $('gmailState').classList.toggle('gmail-on', on);
+  $('gmailConnectBtn').textContent = on ? 'Conectar outra conta' : 'Conectar Gmail';
+  $('gmailConnectBtn').classList.toggle('hidden', !data.google_enabled);
+  $('gmailDisconnectBtn').classList.toggle('hidden', !on);
+}
+$('gmailDisconnectBtn').addEventListener('click', async () => {
+  if (!confirm('Desconectar o Gmail? O site deixa de enviar e-mails (confirmação de cadastro e nova senha) até conectar de novo.')) return;
+  try {
+    renderGmail(await api('/api/admin/settings/gmail-disconnect', { method: 'POST' }));
+    toast('Gmail desconectado.', 'success');
+  } catch (error) { toast(error.message, 'error'); }
+});
+const GMAIL_RESULTS = {
+  connected: ['Gmail conectado. Use "Enviar teste" para conferir.', 'success'],
+  cancelled: ['Conexão com o Gmail cancelada.', 'error'],
+  expired: ['A sessão expirou durante a conexão. Entre de novo e tente outra vez.', 'error'],
+  forbidden: ['Só administradores podem conectar o Gmail.', 'error'],
+  google_off: ['Configure o Login com o Google antes de conectar o Gmail.', 'error'],
+  scope: ['Marque a permissão "Enviar e-mail" na tela do Google para conectar o Gmail.', 'error'],
+  domain: ['Use uma conta Google corporativa para enviar os e-mails.', 'error'],
+  invalid: ['Não foi possível conectar o Gmail. Tente de novo.', 'error'],
+};
+// Volta do "Conectar Gmail" (?gmail=...): avisa e abre a aba Integrações.
+function showGmailResult(result) {
+  const [message, kind] = GMAIL_RESULTS[result] || GMAIL_RESULTS.invalid;
+  toast(message, kind);
+  if (state.user?.role === 'admin') { state.adminTab = 'integrations'; showView('admin'); }
+}
 async function testApiKey(provider) {
   const input = $('geminiKey');
   const help = $('geminiConfigured');

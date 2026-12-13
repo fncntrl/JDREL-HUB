@@ -51,6 +51,8 @@
 .presence-off-account i{background:#ee626c}
 .presence-pending{color:#f2c27a;border-color:#5a4426;background:#2a2117}
 .presence-pending i{background:#f0a93a}
+.gmail-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.gmail-row .gmail-on{color:#6fd39a;font-weight:600}
 @keyframes presencePulse{50%{opacity:.45}}
 .user-cell{display:flex;align-items:center;gap:9px}
 .user-cell>div{display:flex;flex-direction:column;gap:3px;min-width:0}
