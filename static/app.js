@@ -206,6 +206,8 @@ async function startCapture() {
   state.frameIndex = 0;
   $('technicianNotes').value = '';
   $('sgdOutput').value = '';
+  renderSgdSummary({});
+  renderCentralLinks([]);
   $('copyBtn').disabled = true; $('shortBtn').disabled = true; $('didacticBtn').disabled = true; $('validateBtn').disabled = true; $('versionsBtn').disabled = true; $('versionsPanel').classList.add('hidden');
   $('sgdState').className = 'state-pill state-idle'; $('sgdState').innerHTML = '<i></i> Não gerado';
   $('analysisResult').innerHTML = '<div class="empty-state compact"><span>◌</span><b>Atendimento sendo capturado</b><small>A transcrição aparecerá progressivamente conforme os trechos forem enviados.</small></div>';
@@ -1374,6 +1376,7 @@ async function generateRegister(mode = 'normal') {
   try {
     const result = await api(`/api/attendances/${state.attendanceId}/generate`, { method: 'POST', body: { mode, notes: $('technicianNotes').value } });
     $('sgdOutput').value = result.registro || '';
+    renderSgdSummary({ module: result.modulo, subject: result.assunto, question: result.duvida });
     $('sgdState').className = 'state-pill state-live';
     $('sgdState').innerHTML = '<i></i> Registro gerado';
     $('copyBtn').disabled = !result.registro;
@@ -1389,6 +1392,71 @@ async function generateRegister(mode = 'normal') {
     toast(error.message, 'error');
   } finally { $('generateBtn').disabled = false; }
 }
+// Assunto e interpretação da dúvida: gerados junto com o SGD, editáveis e copiáveis.
+function renderSgdSummary({ module = '', subject = '', question = '' } = {}) {
+  const has = Boolean(subject || question);
+  $('sgdSummary').classList.toggle('hidden', !has);
+  $('sgdModule').textContent = module || 'Geral';
+  $('sgdSubject').value = subject || '';
+  $('sgdQuestion').value = question || '';
+  $('sgdTopicTitle').textContent = subject || '';
+}
+
+let sgdSummaryTimer = null;
+function saveSgdSummarySoon() {
+  $('sgdTopicTitle').textContent = $('sgdSubject').value;
+  clearTimeout(sgdSummaryTimer);
+  sgdSummaryTimer = setTimeout(async () => {
+    if (!state.attendanceId) return;
+    try {
+      await api(`/api/attendances/${state.attendanceId}/sgd-summary`, {
+        method: 'PUT', body: { module: $('sgdModule').textContent, subject: $('sgdSubject').value, question: $('sgdQuestion').value },
+      });
+    } catch (error) { toast(`Não foi possível salvar o assunto: ${error.message}`, 'error'); }
+  }, 800);
+}
+$('sgdSubject').addEventListener('input', saveSgdSummarySoon);
+$('sgdQuestion').addEventListener('input', saveSgdSummarySoon);
+
+async function copyField(id, label) {
+  const field = $(id);
+  const text = field.value.trim();
+  if (!text) return;
+  try { await navigator.clipboard.writeText(text); toast(`${label} copiado.`, 'success'); }
+  catch (_) { field.select(); document.execCommand('copy'); toast(`${label} copiado.`, 'success'); }
+}
+$('copySubjectBtn').addEventListener('click', () => copyField('sgdSubject', 'Assunto'));
+$('copyQuestionBtn').addEventListener('click', () => copyField('sgdQuestion', 'Interpretação da dúvida'));
+
+// Artigos da Central informados pelo técnico (o site lê o passo a passo pelo link).
+function renderCentralLinks(links) {
+  $('centralLinkList').innerHTML = (links || []).map((item) => `<div class="central-link-item"><span class="module-tag">Central</span><b title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</b>${safeHttpUrl(item.url) ? `<a href="${escapeHtml(safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer">Abrir ↗</a>` : ''}<button type="button" data-remove-link="${escapeHtml(item.url)}" title="Remover do atendimento">✕</button></div>`).join('');
+  document.querySelectorAll('[data-remove-link]').forEach((btn) => btn.addEventListener('click', async () => {
+    if (!state.attendanceId) return;
+    try {
+      const data = await api(`/api/attendances/${state.attendanceId}/central-links?url=${encodeURIComponent(btn.dataset.removeLink)}`, { method: 'DELETE' });
+      renderCentralLinks(data.links);
+    } catch (error) { toast(error.message, 'error'); }
+  }));
+}
+$('centralLinkForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const urls = $('centralLinkInput').value.trim();
+  if (!urls) return;
+  if (!state.attendanceId) { toast('Inicie ou abra um atendimento antes de adicionar o artigo.', 'error'); return; }
+  $('centralLinkBtn').disabled = true;
+  $('centralLinkBtn').textContent = 'Lendo…';
+  try {
+    const data = await api(`/api/attendances/${state.attendanceId}/central-links`, { method: 'POST', body: { urls } });
+    renderCentralLinks(data.links);
+    $('centralLinkInput').value = '';
+    $('knowledgeCount').textContent = data.total;
+    if (data.errors?.length) toast(data.errors.join(' · '), 'error');
+    else toast('Artigo da Central lido e vinculado. Ele será usado na análise e no registro SGD.', 'success');
+  } catch (error) { toast(error.message, 'error'); }
+  finally { $('centralLinkBtn').disabled = false; $('centralLinkBtn').textContent = 'Adicionar'; }
+});
+
 $('generateBtn').addEventListener('click', () => generateRegister('normal'));
 $('shortBtn').addEventListener('click', () => generateRegister('short'));
 $('didacticBtn').addEventListener('click', () => generateRegister('didactic'));
@@ -1464,8 +1532,10 @@ async function openAttendance(id) {
     state.transcripts = data.transcript || [];
     state.analysis = data.analysis || {};
     state.articles = data.articles || [];
+    renderCentralLinks(data.central_links || []);
     $('technicianNotes').value = data.notes || '';
     $('sgdOutput').value = data.sgd_text || '';
+    renderSgdSummary({ module: data.sgd_module, subject: data.sgd_subject, question: data.sgd_question });
     renderTranscript();
     ['cliente', 'tecnico'].forEach((source) => {
       const media = data.media?.[source];
@@ -1554,6 +1624,24 @@ async function testApiKey(provider) {
   } catch (error) { help.textContent = error.message; toast(error.message, 'error'); }
 }
 $('testGeminiBtn').addEventListener('click', () => testApiKey('gemini'));
+$('centralImportForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const urls = $('centralImportUrls').value.trim();
+  if (!urls) return;
+  $('centralImportBtn').disabled = true;
+  $('centralImportMessage').textContent = 'Lendo os artigos na Central (1 por segundo)…';
+  $('centralImportResults').innerHTML = '';
+  try {
+    const data = await api('/api/admin/knowledge/central', { method: 'POST', body: { urls } });
+    $('centralImportResults').innerHTML = data.results.map((item) => item.ok
+      ? `<span class="ok">✓ ${escapeHtml(item.title)}</span>`
+      : `<span class="fail">✕ ${escapeHtml(String(item.code))}: ${escapeHtml(item.error)}</span>`).join('');
+    $('centralImportMessage').textContent = `${data.imported} de ${data.results.length} artigo(s) importados · ${data.total} na base.`;
+    if (data.imported) $('centralImportUrls').value = '';
+    await refreshStatus(); await loadSettings();
+  } catch (error) { $('centralImportMessage').textContent = error.message; toast(error.message, 'error'); }
+  finally { $('centralImportBtn').disabled = false; }
+});
 $('articleForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('articleMessage').textContent = 'Salvando…';

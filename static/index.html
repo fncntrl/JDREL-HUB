@@ -3,24 +3,26 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0b0f15" />
+  <meta name="theme-color" content="#161A2B" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/img/favicon-32.png" />
+  <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png" />
   <title>JDREL HUB · Suporte IA</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div id="loginView" class="login-shell hidden">
     <div class="login-art">
       <div class="login-orbit orbit-one"></div><div class="login-orbit orbit-two"></div>
-      <div class="login-brand"><span class="brand-mark">JD</span><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
-      <div class="login-message"><span class="eyebrow">ASSISTENTE DE SUPORTE TÉCNICO</span><h1>Atendimentos mais inteligentes.<br><em>Registros mais completos.</em></h1><p>Capture, compreenda e documente atendimentos em um único lugar.</p></div>
-      <div class="login-foot">Plataforma interna · Ambiente seguro</div>
+      <div class="login-brand"><img class="brand-logo" src="/static/img/jdrel-logo.png" alt="JDREL" width="32" height="32" /><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
+      <div class="login-message"><span class="eyebrow">ASSISTENTE DE SUPORTE TÉCNICO</span><h1>Atendimentos mais inteligentes.<br><em>Registros mais completos.</em></h1><p>Capture, compreenda e documente atendimentos em um único lugar.</p><p class="login-slogan">#Juntos desenvolvemos o amanhã</p></div>
+      <div class="login-foot">Plataforma interna JDREL · Ambiente seguro</div>
     </div>
     <div class="login-form-side">
       <form id="loginForm" class="login-card">
-        <div class="mobile-brand"><span class="brand-mark">JD</span><b>JDREL HUB</b></div>
+        <div class="mobile-brand"><img class="brand-logo" src="/static/img/jdrel-logo.png" alt="JDREL" width="32" height="32" /><b>JDREL HUB</b></div>
         <span class="eyebrow">BEM-VINDO DE VOLTA</span>
         <h2>Acessar plataforma</h2>
         <p class="muted">Entre com seu usuário e senha corporativos.</p>
@@ -35,7 +37,7 @@
 
   <div id="appView" class="app-shell hidden">
     <aside class="sidebar" id="sidebar">
-      <div class="sidebar-brand"><span class="brand-mark">JD</span><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
+      <div class="sidebar-brand"><img class="brand-logo" src="/static/img/jdrel-logo.png" alt="JDREL" width="32" height="32" /><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
       <div class="nav-label">ATENDIMENTO</div>
       <button class="nav-item" disabled aria-label="Chat IA ainda não disponível"><span class="nav-icon">▤</span> Chat IA</button>
       <button class="nav-item" data-view="knowledge"><span class="nav-icon">▣</span> Base de Procedimentos <span class="nav-count" id="knowledgeCount">0</span></button>
@@ -121,8 +123,8 @@
             <div class="panel-heading"><div><span class="section-kicker">02 · INTELIGÊNCIA ARTIFICIAL</span><h2>Análise e registro SGD</h2><p>Consolidação de contexto, evidências e procedimentos.</p></div><span id="aiState" class="state-pill state-idle"><i></i> Aguardando dados</span></div>
             <div class="ai-step"><div class="step-number">1</div><div class="step-copy"><b>Análise contextual do atendimento</b><small>Gemini transcreve o áudio e cruza o relato com os quadros da tela.</small></div><button id="analyzeBtn" class="btn btn-secondary" disabled>Analisar atendimento</button></div>
             <div id="analysisResult" class="analysis-result"><div class="empty-state compact"><span>✧</span><b>A análise será exibida aqui</b><small>Finalize ou inicie a captura e reúna evidências para analisar.</small></div></div>
-            <div class="knowledge-section"><div class="subheading"><div><b>PROCEDIMENTOS RELACIONADOS — CENTRAL DE SOLUÇÕES</b><small id="knowledgeSourceText">Base local ainda não sincronizada</small></div><span class="source-count" id="articleCount">0 encontrados</span></div><div id="articleList" class="article-list"><div class="knowledge-empty">Os artigos encontrados serão exibidos aqui. Nenhum procedimento será inventado.</div></div></div>
-            <div class="sgd-section"><div class="sgd-header"><div><span class="section-kicker">03 · DOCUMENTAÇÃO</span><h3>Registro SGD (Procedimento Realizado)</h3></div><span id="sgdState" class="state-pill state-idle"><i></i> Não gerado</span></div><button id="generateBtn" class="btn btn-primary btn-generate" disabled>✦ GERAR REGISTRO SGD</button><textarea id="sgdOutput" class="sgd-output" placeholder="O procedimento de resolução pronto para colar no SGD aparecerá aqui (sem repetir a dúvida)..."></textarea><div class="sgd-actions"><button id="copyBtn" class="btn btn-secondary" disabled>Copiar</button><button id="shortBtn" class="btn btn-quiet" disabled>Mais curto</button><button id="didacticBtn" class="btn btn-quiet" disabled>Mais didático</button><button id="validateBtn" class="btn btn-quiet" disabled>Validar Central</button><button id="versionsBtn" class="btn btn-quiet" disabled>Versões</button></div><div id="versionsPanel" class="versions-panel hidden"></div><div id="validationResult" class="validation-result hidden"></div></div>
+            <div class="knowledge-section"><div class="subheading"><div><b>PROCEDIMENTOS RELACIONADOS — CENTRAL DE SOLUÇÕES</b><small id="knowledgeSourceText">Base local ainda não sincronizada</small></div><span class="source-count" id="articleCount">0 encontrados</span></div><form id="centralLinkForm" class="central-link-row"><input id="centralLinkInput" type="url" placeholder="Cole o link do artigo da Central usado no atendimento" autocomplete="off"/><button class="btn btn-secondary" type="submit" id="centralLinkBtn">Adicionar</button></form><div id="centralLinkList" class="central-link-list"></div><div id="articleList" class="article-list"><div class="knowledge-empty">Os artigos encontrados serão exibidos aqui. Nenhum procedimento será inventado.</div></div></div>
+            <div class="sgd-section"><div class="sgd-header"><div><span class="section-kicker">03 · DOCUMENTAÇÃO</span><h3>Registro SGD (Procedimento Realizado)</h3></div><span id="sgdState" class="state-pill state-idle"><i></i> Não gerado</span></div><button id="generateBtn" class="btn btn-primary btn-generate" disabled>✦ GERAR REGISTRO SGD</button><div id="sgdSummary" class="sgd-summary hidden"><div class="sgd-topic"><span id="sgdModule" class="module-tag">Geral</span><b id="sgdTopicTitle"></b></div><div class="sgd-fields"><div class="sgd-field-head"><label for="sgdSubject">Assunto (Módulo - Dúvida resumida)</label><button type="button" class="btn btn-quiet btn-mini" id="copySubjectBtn">Copiar Assunto</button></div><input id="sgdSubject" class="sgd-input" maxlength="200" autocomplete="off"/><div class="sgd-field-head"><label for="sgdQuestion">Interpretação da Dúvida do Cliente (p/ colar no SGD)</label><button type="button" class="btn btn-quiet btn-mini" id="copyQuestionBtn">Copiar Dúvida</button></div><textarea id="sgdQuestion" class="sgd-input" rows="3" maxlength="2000"></textarea></div></div><label for="sgdOutput" class="sgd-output-label">Registro SGD (Procedimento Realizado)</label><textarea id="sgdOutput" class="sgd-output" placeholder="O procedimento de resolução pronto para colar no SGD aparecerá aqui (sem repetir a dúvida)..."></textarea><div class="sgd-actions"><button id="copyBtn" class="btn btn-secondary" disabled>Copiar</button><button id="shortBtn" class="btn btn-quiet" disabled>Mais curto</button><button id="didacticBtn" class="btn btn-quiet" disabled>Mais didático</button><button id="validateBtn" class="btn btn-quiet" disabled>Validar Central</button><button id="versionsBtn" class="btn btn-quiet" disabled>Versões</button></div><div id="versionsPanel" class="versions-panel hidden"></div><div id="validationResult" class="validation-result hidden"></div></div>
           </section>
         </div>
         <div class="bottom-note"><span>●</span> Revise o conteúdo gerado antes de inserir no SGD oficial. A IA sinaliza dados não confirmados em vez de presumir procedimentos ou resultados.</div>
@@ -143,7 +145,7 @@
           <div class="settings-divider"></div>
           <div class="page-card-head compact-head"><div><h3>Base de procedimentos</h3><p>Importe artigos exportados ou autorizados da Central em TXT, Markdown ou JSON. A busca é feita somente nesses conteúdos importados.</p></div><span class="source-count" id="settingsKnowledgeCount">0 artigos</span></div>
           <form id="knowledgeForm" class="import-row"><input id="knowledgeFile" type="file" accept=".txt,.md,.json" required/><button class="btn btn-secondary" type="submit">Importar base</button><span id="importMessage" class="muted"></span></form>
-          <form id="articleForm" class="settings-grid article-form"><label>Título do artigo <input id="articleTitle" minlength="3" maxlength="200" placeholder="Ex.: Como reprocessar a folha de pagamento" required/></label><label>Link na Central (opcional) <input id="articleUrl" type="url" maxlength="1000" placeholder="https://suporte.dominioatendimento.com/..."/></label><label class="span-two">Conteúdo do artigo <textarea id="articleBody" class="notes-area" rows="6" minlength="20" placeholder="Cole aqui o texto do artigo da Central de Soluções (passo a passo, causa, solução)." required></textarea></label><div class="settings-submit span-two"><button class="btn btn-secondary" type="submit">Adicionar artigo</button><span id="articleMessage" class="muted"></span></div></form>
+          <form id="centralImportForm" class="central-import"><label for="centralImportUrls">Importar artigos da Central por link <small class="field-help">um por linha, até 30 por vez · ex.: https://suporte.dominioatendimento.com/central/faces/solucao.html?codigo=6111</small></label><textarea id="centralImportUrls" class="notes-area" rows="4" placeholder="Cole aqui os links dos artigos da Central de Soluções"></textarea><div class="settings-submit"><button class="btn btn-secondary" type="submit" id="centralImportBtn">Importar da Central</button><span id="centralImportMessage" class="muted"></span></div><div id="centralImportResults" class="central-import-results"></div></form><form id="articleForm" class="settings-grid article-form"><label>Título do artigo <input id="articleTitle" minlength="3" maxlength="200" placeholder="Ex.: Como reprocessar a folha de pagamento" required/></label><label>Link na Central (opcional) <input id="articleUrl" type="url" maxlength="1000" placeholder="https://suporte.dominioatendimento.com/..."/></label><label class="span-two">Conteúdo do artigo <textarea id="articleBody" class="notes-area" rows="6" minlength="20" placeholder="Cole aqui o texto do artigo da Central de Soluções (passo a passo, causa, solução)." required></textarea></label><div class="settings-submit span-two"><button class="btn btn-secondary" type="submit">Adicionar artigo</button><span id="articleMessage" class="muted"></span></div></form>
           <div class="settings-divider"></div>
           <div class="page-card-head compact-head"><div><h3>Usuários da plataforma</h3><p>Crie acessos para a equipe de suporte.</p></div></div>
           <form id="userForm" class="user-create-row"><input id="newUsername" placeholder="Novo usuário" required/><input id="newPassword" type="password" minlength="10" placeholder="Senha (mín. 10 caracteres)" required/><select id="newRole"><option value="tecnico">Técnico</option><option value="admin">Administrador</option></select><button class="btn btn-secondary" type="submit">Criar usuário</button></form><div id="usersList" class="users-list"></div>

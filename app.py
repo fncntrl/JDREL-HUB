@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -186,10 +187,29 @@ def _migration_3_audio_chunks(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_4_sgd_summary(conn: sqlite3.Connection) -> None:
+    """Módulo, assunto e interpretação da dúvida gerados junto com o SGD."""
+    for column in ("sgd_module", "sgd_subject", "sgd_question"):
+        conn.execute(
+            f"ALTER TABLE attendances ADD COLUMN {column} "
+            "TEXT NOT NULL DEFAULT ''"
+        )
+
+
+def _migration_5_central_links(conn: sqlite3.Connection) -> None:
+    """Links de artigos da Central informados pelo técnico no atendimento."""
+    conn.execute(
+        "ALTER TABLE attendances ADD COLUMN central_links "
+        "TEXT NOT NULL DEFAULT '[]'"
+    )
+
+
 MIGRATIONS = [
     _migration_1_transcript_segments,
     _migration_2_knowledge_fts,
     _migration_3_audio_chunks,
+    _migration_4_sgd_summary,
+    _migration_5_central_links,
 ]
 
 
@@ -2374,7 +2394,7 @@ async def analyze_attendance(
     payload: AnalyzeInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
-    await run_in_threadpool(attendance_row, attendance_id, user)
+    attendance = await run_in_threadpool(attendance_row, attendance_id, user)
 
     fallback = await transcribe_pending_with_gemini(
         attendance_id,
@@ -2410,6 +2430,16 @@ async def analyze_attendance(
         search_text,
         limit=60 if total_docs <= 60 else 25,
     )
+
+    # Artigos da Central que o técnico informou: entram primeiro.
+    linked = await run_in_threadpool(
+        linked_central_docs,
+        _attendance_links(attendance),
+    )
+    linked_ids = {doc["id"] for doc in linked}
+    candidates = linked + [
+        doc for doc in candidates if doc["id"] not in linked_ids
+    ]
 
     def _list_frames() -> list[Path]:
         folder = attendance_dir(attendance_id) / "frames"
@@ -2448,6 +2478,8 @@ REGRAS:
 - Não afirme que são da Central oficial se a origem não estiver indicada.
 - Faça correspondência semântica pelo significado do problema.
 - Selecione somente IDs de artigos que realmente ajudem.
+- Artigos com "informado_pelo_tecnico": true foram usados no atendimento:
+  inclua-os sempre em artigos_relevantes.
 - Se nenhum artigo for compatível, retorne array vazio.
 - Não crie IDs nem links.
 
@@ -2596,6 +2628,11 @@ async def generate_sgd(
 
     transcript = transcript_as_text(segments)
 
+    linked = await run_in_threadpool(
+        linked_central_docs,
+        _attendance_links(row),
+    )
+
     length_instruction = {
         "normal": (
             "Use tamanho moderado, objetivo e suficiente "
@@ -2615,7 +2652,18 @@ async def generate_sgd(
 Gere um registro para o SGD em português brasileiro,
 linguagem técnica, profissional e objetiva.
 
-Retorne SOMENTE JSON com a chave 'registro'.
+Retorne SOMENTE JSON com as chaves 'modulo', 'assunto', 'duvida' e 'registro':
+
+- 'modulo': nome curto do sistema/módulo tratado (ex.: Onvio, Folha,
+  Escrita Fiscal, Contábil). Use 'Geral' se não for possível identificar.
+- 'assunto': "<Módulo> - <dúvida resumida>", em uma linha de até 120
+  caracteres, no estilo de título (ex.: "Onvio - Como preencher a
+  planilha padrão de cadastro de usuários de cliente?").
+- 'duvida': interpretação da dúvida do cliente, escrita em primeira pessoa
+  como se fosse o cliente, em 1 ou 2 frases objetivas, pronta para colar
+  no SGD (ex.: "Preciso de auxílio para saber como preencher a planilha
+  padrão de cadastro de usuários de cliente."). Sem nomes ou dados pessoais.
+- 'registro': o registro do procedimento, conforme abaixo.
 
 O registro deve conter as seções:
 
@@ -2635,6 +2683,13 @@ REGRAS OBRIGATÓRIAS:
   'Resultado não confirmado durante o atendimento'.
 - Não inclua artigos inexistentes.
 - Artigos locais importados são referências, não prova de que foram seguidos.
+- Artigos da Central INFORMADOS PELO TÉCNICO foram usados no atendimento.
+  Quando houver um, ou quando a transcrição mostrar que o passo a passo de
+  um artigo foi seguido, descreva o PROCEDIMENTO EXECUTADO com os nomes
+  exatos de menus, botões e campos do artigo (ex.: "Controle > Permissões >
+  Usuários"), sem incluir passos que a transcrição contradiga.
+- Termine o registro com uma linha "Referência: <url>" para cada artigo
+  informado pelo técnico.
 - Não repita conversa informal.
 - Não exponha dados pessoais desnecessários.
 - {length_instruction}
@@ -2644,6 +2699,9 @@ TRANSCRIÇÃO:
 
 ANÁLISE CONTEXTUAL E VISUAL:
 {json.dumps(analysis, ensure_ascii=False)}
+
+ARTIGOS DA CENTRAL INFORMADOS PELO TÉCNICO (usados no atendimento):
+{json.dumps(linked, ensure_ascii=False) if linked else '(nenhum)'}
 
 ARTIGOS RELACIONADOS ENCONTRADOS NA BASE IMPORTADA:
 {json.dumps(articles, ensure_ascii=False)}
@@ -2662,16 +2720,26 @@ NOTAS DO TÉCNICO:
         or raw
     ).strip()
 
+    module = str(generated.get("modulo") or "").strip()[:60] or "Geral"
+    subject = str(generated.get("assunto") or "").strip()[:200]
+    question = str(generated.get("duvida") or "").strip()[:2000]
+
     def _persist_register() -> None:
         with db() as conn:
             conn.execute(
                 """
                 UPDATE attendances
-                SET sgd_text = ?
+                SET sgd_text = ?,
+                    sgd_module = ?,
+                    sgd_subject = ?,
+                    sgd_question = ?
                 WHERE id = ?
                 """,
                 (
                     register,
+                    module,
+                    subject,
+                    question,
                     attendance_id,
                 ),
             )
@@ -2705,6 +2773,9 @@ NOTAS DO TÉCNICO:
 
     return {
         "registro": register,
+        "modulo": module,
+        "assunto": subject,
+        "duvida": question,
         "model": await run_in_threadpool(gemini_model),
     }
 
@@ -2846,6 +2917,10 @@ def get_attendance(
             [],
         ),
         "sgd_text": row["sgd_text"],
+        "sgd_module": row["sgd_module"],
+        "sgd_subject": row["sgd_subject"],
+        "sgd_question": row["sgd_question"],
+        "central_links": _links_summary(_attendance_links(row)),
         "notes": row["notes"],
     }
 
@@ -3344,6 +3419,374 @@ def import_knowledge(
     }
 
 
+# ============================================================
+# CENTRAL DE SOLUÇÕES (LEITURA DE ARTIGOS POR LINK)
+# ============================================================
+# Os artigos da Central são páginas públicas no formato
+# solucao.html?codigo=N. O servidor só aceita links desse host e monta a
+# URL a partir do código (nunca busca uma URL arbitrária informada).
+
+CENTRAL_HOST = "suporte.dominioatendimento.com"
+CENTRAL_ARTICLE_URL = (
+    f"https://{CENTRAL_HOST}/central/faces/solucao.html?codigo={{code}}"
+)
+CENTRAL_SOURCE_NAME = "Central de Soluções"
+
+
+def central_codes(text_value: str, limit: int = 30) -> list[int]:
+    """Códigos de artigos em links da Central (outros sites são ignorados)."""
+    codes: list[int] = []
+
+    for match in re.finditer(r"https?://[^\s<>\"']+", text_value or ""):
+        link = match.group(0)
+        host = re.sub(r"^https?://", "", link).split("/", 1)[0].lower()
+
+        if host != CENTRAL_HOST:
+            continue
+
+        code = re.search(r"[?&]codigo=(\d{1,7})\b", link)
+
+        if code and int(code.group(1)) not in codes:
+            codes.append(int(code.group(1)))
+
+        if len(codes) >= limit:
+            break
+
+    return codes
+
+
+def central_url(code: int) -> str:
+    return CENTRAL_ARTICLE_URL.format(code=int(code))
+
+
+class _CentralArticleParser(HTMLParser):
+    """Extrai o texto do bloco id="solucao" até "Soluções Relacionadas"."""
+
+    BLOCK_TAGS = {
+        "p", "div", "br", "li", "ul", "ol", "tr", "table",
+        "h1", "h2", "h3", "h4", "h5", "h6", "section",
+    }
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.depth = 0          # profundidade dentro do bloco do artigo
+        self.skip = 0           # dentro de <script>/<style>
+        self.ended = False      # chegou em "Soluções Relacionadas"
+        self.parts: list[str] = []
+        self.related: list[int] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+
+        if self.depth == 0:
+            if tag == "div" and attributes.get("id") == "solucao":
+                self.depth = 1
+            return
+
+        if tag in {"script", "style"}:
+            self.skip += 1
+
+        if tag not in {"br", "img", "input", "hr", "meta", "link"}:
+            self.depth += 1
+
+        if tag in self.BLOCK_TAGS:
+            self.parts.append("\n")
+
+        if self.ended and tag == "a":
+            code = re.search(r"codigo=(\d{1,7})", attributes.get("href") or "")
+
+            if code and int(code.group(1)) not in self.related:
+                self.related.append(int(code.group(1)))
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.depth == 0:
+            return
+
+        if tag in {"script", "style"} and self.skip:
+            self.skip -= 1
+
+        if tag not in {"br", "img", "input", "hr", "meta", "link"}:
+            self.depth -= 1
+
+        if tag in self.BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self.depth == 0 or self.skip:
+            return
+
+        if "Soluções Relacionadas" in data:
+            self.ended = True
+
+        if not self.ended:
+            self.parts.append(data)
+
+
+def parse_central_article(page: str) -> dict[str, Any]:
+    parser = _CentralArticleParser()
+    parser.feed(page)
+
+    lines = [
+        re.sub(r"[ \t\u00a0]+", " ", line).strip()
+        for line in "".join(parser.parts).splitlines()
+    ]
+    lines = [line for line in lines if line]
+
+    # Remove o convite do vídeo, que não faz parte do passo a passo.
+    lines = [
+        line for line in lines
+        if not re.match(r"(?i)^(assista ao vídeo|passo$|abaixo!?$)", line)
+    ]
+
+    title = lines[0][:200] if lines else ""
+    body = "\n".join(lines[1:]).strip()
+
+    return {"title": title, "body": body, "related": parser.related[:10]}
+
+
+async def fetch_central_article(code: int) -> dict[str, Any]:
+    url = central_url(code)
+
+    try:
+        response = await get_http_client().get(
+            url,
+            headers={"User-Agent": "JDREL-HUB (suporte interno)"},
+            timeout=20,
+            follow_redirects=True,
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Não foi possível acessar a Central: {str(exc)[:200]}",
+        )
+
+    if response.status_code >= 400:
+        raise HTTPException(
+            status_code=502,
+            detail=f"A Central respondeu com erro {response.status_code}.",
+        )
+
+    article = parse_central_article(response.text)
+
+    if len(article["body"]) < 80 or not article["title"]:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"Artigo {code} não encontrado na Central "
+                "ou o conteúdo exige login."
+            ),
+        )
+
+    return {**article, "url": url, "code": code}
+
+
+def upsert_central_doc(article: dict[str, Any]) -> str:
+    """Grava (ou atualiza) o artigo na base local. Retorna o id."""
+    with db() as conn:
+        existing = conn.execute(
+            "SELECT id FROM knowledge_docs WHERE url = ?",
+            (article["url"],),
+        ).fetchone()
+
+        if existing:
+            conn.execute(
+                """
+                UPDATE knowledge_docs
+                SET title = ?, body = ?, source_name = ?, created_at = ?
+                WHERE id = ?
+                """,
+                (
+                    article["title"],
+                    article["body"][:100000],
+                    CENTRAL_SOURCE_NAME,
+                    utc_now(),
+                    existing["id"],
+                ),
+            )
+            return str(existing["id"])
+
+        doc_id = str(uuid.uuid4())
+        conn.execute(
+            """
+            INSERT INTO knowledge_docs(
+                id, title, body, url, source_name, created_at
+            )
+            VALUES(?,?,?,?,?,?)
+            """,
+            (
+                doc_id,
+                article["title"],
+                article["body"][:100000],
+                article["url"],
+                CENTRAL_SOURCE_NAME,
+                utc_now(),
+            ),
+        )
+        return doc_id
+
+
+def linked_central_docs(
+    links: list[str],
+    body_chars: int = 6000,
+) -> list[dict[str, Any]]:
+    """Artigos que o técnico informou no atendimento, lidos da base local."""
+    if not links:
+        return []
+
+    with db() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT id, title, body, url, source_name
+            FROM knowledge_docs
+            WHERE url IN ({",".join("?" * len(links))})
+            """,
+            links,
+        ).fetchall()
+
+    by_url = {row["url"]: row for row in rows}
+
+    return [
+        {
+            "id": by_url[link]["id"],
+            "title": by_url[link]["title"],
+            "body": by_url[link]["body"][:body_chars],
+            "url": link,
+            "source": by_url[link]["source_name"],
+            "informado_pelo_tecnico": True,
+        }
+        for link in links
+        if link in by_url
+    ]
+
+
+class CentralLinksInput(BaseModel):
+    urls: str = Field(min_length=10, max_length=20000)
+
+
+@app.post("/api/admin/knowledge/central")
+async def import_central_links(
+    payload: CentralLinksInput,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    codes = central_codes(payload.urls, limit=30)
+
+    if not codes:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Nenhum link válido da Central. Use links como "
+                f"https://{CENTRAL_HOST}/central/faces/solucao.html?codigo=6111"
+            ),
+        )
+
+    results = []
+
+    for index, code in enumerate(codes):
+        if index:
+            await asyncio.sleep(1)  # uma página por vez, sem sobrecarregar a Central
+
+        try:
+            article = await fetch_central_article(code)
+            await run_in_threadpool(upsert_central_doc, article)
+            results.append(
+                {"code": code, "ok": True, "title": article["title"], "url": article["url"]}
+            )
+        except HTTPException as exc:
+            results.append(
+                {"code": code, "ok": False, "error": str(exc.detail), "url": central_url(code)}
+            )
+
+    await run_in_threadpool(
+        write_audit,
+        admin["id"],
+        "knowledge_central_imported",
+        None,
+        f"{sum(item['ok'] for item in results)}/{len(results)} artigos",
+    )
+
+    return {
+        "results": results,
+        "imported": sum(item["ok"] for item in results),
+        "total": await run_in_threadpool(knowledge_count),
+    }
+
+
+def _attendance_links(row: sqlite3.Row) -> list[str]:
+    links = safe_json(row["central_links"], [])
+    return [str(link) for link in links if isinstance(link, str)]
+
+
+def _save_attendance_links(attendance_id: str, links: list[str]) -> None:
+    with db() as conn:
+        conn.execute(
+            "UPDATE attendances SET central_links = ? WHERE id = ?",
+            (json.dumps(links), attendance_id),
+        )
+
+
+def _links_summary(links: list[str]) -> list[dict[str, str]]:
+    docs = {doc["url"]: doc for doc in linked_central_docs(links, body_chars=0)}
+    return [
+        {"url": link, "title": docs[link]["title"] if link in docs else link}
+        for link in links
+    ]
+
+
+@app.post("/api/attendances/{attendance_id}/central-links")
+async def add_central_links(
+    attendance_id: str,
+    payload: CentralLinksInput,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    row = await run_in_threadpool(attendance_row, attendance_id, user)
+    codes = central_codes(payload.urls, limit=5)
+
+    if not codes:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Cole um link de artigo da Central de Soluções "
+                f"({CENTRAL_HOST}/central/faces/solucao.html?codigo=...)."
+            ),
+        )
+
+    links = _attendance_links(row)
+    errors = []
+
+    for code in codes:
+        try:
+            article = await fetch_central_article(code)
+        except HTTPException as exc:
+            errors.append(str(exc.detail))
+            continue
+
+        await run_in_threadpool(upsert_central_doc, article)
+
+        if article["url"] not in links:
+            links.append(article["url"])
+
+    links = links[:10]
+    await run_in_threadpool(_save_attendance_links, attendance_id, links)
+
+    return {
+        "links": await run_in_threadpool(_links_summary, links),
+        "errors": errors,
+        "total": await run_in_threadpool(knowledge_count),
+    }
+
+
+@app.delete("/api/attendances/{attendance_id}/central-links")
+def remove_central_link(
+    attendance_id: str,
+    url: str,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    row = attendance_row(attendance_id, user)
+    links = [link for link in _attendance_links(row) if link != url]
+    _save_attendance_links(attendance_id, links)
+    return {"links": _links_summary(links)}
+
+
 class KnowledgeArticleInput(BaseModel):
     title: str = Field(min_length=3, max_length=200)
     body: str = Field(min_length=20, max_length=100000)
@@ -3630,6 +4073,39 @@ def save_sgd(
         "sgd_edited",
         attendance_id,
     )
+
+    return {"ok": True}
+
+
+class SgdSummaryInput(BaseModel):
+    module: str = Field(default="", max_length=60)
+    subject: str = Field(default="", max_length=200)
+    question: str = Field(default="", max_length=2000)
+
+
+@app.put("/api/attendances/{attendance_id}/sgd-summary")
+def save_sgd_summary(
+    attendance_id: str,
+    payload: SgdSummaryInput,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    """Salva o assunto e a interpretação da dúvida editados pelo técnico."""
+    attendance_row(attendance_id, user)
+
+    with db() as conn:
+        conn.execute(
+            """
+            UPDATE attendances
+            SET sgd_module = ?, sgd_subject = ?, sgd_question = ?
+            WHERE id = ?
+            """,
+            (
+                payload.module.strip(),
+                payload.subject.strip(),
+                payload.question.strip(),
+                attendance_id,
+            ),
+        )
 
     return {"ok": True}
 
