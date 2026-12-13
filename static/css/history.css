@@ -1,0 +1,15 @@
+/* Histórico: ações, filtro por fila e exclusão em lote. */
+
+/* Histórico: ações e filtro por fila */
+.history-actions{display:flex;gap:6px;justify-content:flex-end}
+.history-delete{color:#ee8a91;border-color:#5a2a31;background:#2a171b}
+.history-delete:hover{background:#3a1c22}
+#userQueueFilter{min-width:170px}
+/* Histórico: seleção e exclusão em lote */
+.history-bulk{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border:1px solid #2b3354;background:#161a2c;border-radius:9px;padding:9px 11px;margin-bottom:10px}
+.history-bulk-actions{display:flex;gap:8px;flex-wrap:wrap}
+.history-bulk .btn{margin-top:0}
+.history-row{grid-template-columns:22px 1.2fr 1fr .8fr .8fr auto;min-width:720px}
+.history-check{display:flex;align-items:center;justify-content:center;cursor:pointer}
+.history-check input{accent-color:var(--orange);width:14px;height:14px;margin:0;cursor:pointer}
+.history-row.is-selected{background:#2c1c0d55}

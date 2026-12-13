@@ -72,7 +72,27 @@ Entre como administrador e abra **Chaves API & Conta**.
 - Cole a chave do Google Gemini (crie em aistudio.google.com/apikey) e clique em **Testar**. O modelo padrão de análise é `gemini-3.8-flash`; a transcrição ao vivo usa `gemini-3.5-transcribe-live` (variável opcional `GEMINI_LIVE_MODEL`).
 - Salve. Os campos de chave ficam vazios depois de salvar porque o backend nunca devolve o segredo ao frontend.
 
-Também é possível configurar `GEMINI_API_KEY` no `.env`. Variáveis de ambiente têm prioridade sobre os valores salvos na tela administrativa.
+Também é possível configurar `GEMINI_API_KEY` e `GEMINI_MODEL` no `.env`. O valor salvo no painel tem prioridade; o `.env` vale enquanto o painel não tiver um valor salvo.
+
+## Login, cadastro e conta Google
+
+- **Técnicos entram com o e-mail corporativo** (`@jdrel.com.br`, variável `ALLOWED_EMAIL_DOMAIN`). Só administradores ainda podem entrar com o nome de usuário.
+- Na tela de login, **Criar conta** cadastra o colaborador com nome, e-mail corporativo e senha (mín. 10 caracteres). A conta já entra com o perfil Técnico; o administrador ajusta perfil e filas no painel.
+- Técnicos antigos sem e-mail: o administrador informa o e-mail deles em **Usuários › Editar**.
+- **Entrar com o Google**: o botão fica sempre na tela de login e leva para a página do Google; a pessoa volta ao site já conectada. Para funcionar:
+  1. Em console.cloud.google.com › APIs e serviços › Credenciais, crie um **ID do cliente OAuth** do tipo **Aplicativo da Web**.
+  2. Em **URIs de redirecionamento autorizados**, cole o endereço mostrado em **Painel › Integrações › Login com o Google** (`<endereço do site>/api/auth/google/callback`). Cadastre um para o Railway e, para testar no computador, `http://localhost:8000/api/auth/google/callback` (abra o site por `localhost`).
+  3. Cole o **Client ID** e o **Client Secret** no painel (ou `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` no `.env`). O secret fica criptografado e nunca é exibido.
+  4. Só contas Google `@jdrel.com.br` com e-mail verificado entram. Na primeira vez a conta é criada como Técnico; se o e-mail já existir, a conta Google é vinculada a ela.
+
+## Recuperação de senha (Esqueci a senha)
+
+Na tela de login, **Esqueci a senha** envia ao e-mail corporativo um link que vale 30 minutos e só funciona uma vez. Ao criar a senha nova, a pessoa já entra e as sessões abertas em outros lugares são encerradas. A resposta é sempre a mesma, exista ou não a conta (não revela quem tem cadastro).
+
+Para o envio funcionar, configure em **Painel › Integrações › E-mail de envio** (ou `SMTP_*` no `.env`):
+1. Uma conta remetente, ex.: `naoresponda@jdrel.com.br`, com a verificação em duas etapas ativa.
+2. Uma **senha de app** dessa conta (Conta Google › Segurança › Senhas de app). Servidor `smtp.gmail.com`, porta `587`.
+3. Salve e clique em **Enviar teste**.
 
 ## Importar procedimentos reais
 
@@ -101,9 +121,8 @@ Para Markdown, utilize títulos `#`, `##` ou `###` para separar artigos. Os arti
 3. Conceda acesso ao microfone.
 4. O sistema cria gravações separadas: áudio do sistema para o cliente e microfone para o técnico. As falas aparecem na transcrição ao vivo enquanto são ditas; o áudio também é salvo em trechos de 10 segundos como reserva.
 5. Encerre o atendimento. Os últimos trechos são enviados, os quadros capturados são salvos e os arquivos de tela opcionais são armazenados.
-6. Inclua notas complementares confirmadas e clique em **Analisar atendimento**.
-7. Confira a análise e os artigos realmente encontrados na base importada.
-8. Clique em **Gerar Registro SGD**, revise e edite o resultado e copie para o SGD oficial.
+6. Ao encerrar, a IA analisa o atendimento sozinha: procura o artigo correspondente na base de procedimentos (e, se preciso, na Central de Soluções online) e já gera o registro SGD.
+7. Revise o registro (passos numerados, em primeira pessoa), ajuste se necessário e copie para o SGD oficial. **Gerar registro SGD** refaz o registro; **Mais curto** e **Mais didático** geram outras versões.
 
 ## Endpoints principais
 
@@ -157,12 +176,64 @@ Este pacote é uma base de desenvolvimento, não uma autorização para gravar c
 6. No VS Code, abra **Run and Debug** e escolha **JDREL Suporte IA (Uvicorn)**. Também pode iniciar pelo terminal com `python -m uvicorn app:app --reload --host 127.0.0.1 --port 8000`.
 7. Acesse `http://127.0.0.1:8000`.
 
+### Rodar os testes
+
+Os testes ficam em `tests/` e validam login, painel do administrador,
+atendimentos, base de procedimentos, análise/registro SGD e o frontend
+(sintaxe dos scripts, ordem de carregamento e elementos da página).
+Eles usam um banco temporário e não acessam a internet: o Gemini e a
+Central de Soluções são simulados, então o banco real (`data/`) não é tocado.
+
+```
+.venv\Scripts\python -m pip install -r requirements-dev.txt
+.venv\Scripts\python -m pytest
+```
+
+Rode depois de qualquer mudança no código: tudo deve passar (`passed`).
+
 ### Onde editar cada parte
 
-- `static/index.html`: estrutura das telas e textos da interface.
-- `static/styles.css`: cores, tamanhos, espaçamentos, responsividade e aparência dos controles.
-- `static/app.js`: interações do navegador, captura de tela/áudio, players, chamadas à API e atualização da transcrição.
-- `app.py`: backend Python, autenticação, endpoints, banco de dados e integração com o Gemini.
-- `.env`: configurações e segredos locais (não compartilhe nem envie ao Git).
+```
+app.py                   Ponto de entrada (uvicorn app:app) — só importa jdrel/main.py
+jdrel/                   Backend Python (FastAPI)
+  main.py                Cria a aplicação, cabeçalhos de segurança, página inicial e registra as rotas
+  config.py              Caminhos, variáveis de ambiente e constantes (modelos padrão, limites)
+  database.py            Conexão SQLite, migrações, criação das tabelas e auditoria
+  security.py            Senhas e criptografia das configurações salvas
+  settings_store.py      Configurações salvas no banco (chaves de API, modelo etc.)
+  http_client.py         Cliente HTTP compartilhado
+  deps.py                Usuário logado, permissão de admin e acesso ao atendimento
+  schemas.py             Formato do corpo (JSON) aceito por cada rota
+  utils.py               Funções auxiliares
+  routes/                Rotas da API, uma por assunto
+    auth.py              Login, logout, usuário atual e presença online
+    attendances.py       Criar, encerrar, listar, excluir atendimentos e salvar o SGD
+    capture.py           Áudio, quadros da tela, gravações e transcrição
+    analysis.py          Análise, geração e validação do SGD; artigos da Central no atendimento
+    knowledge.py         Base de procedimentos e importação de módulos da Central
+    admin_settings.py    Integrações (chaves, modelo) e status
+    admin_users.py       Usuários, perfis e filas
+  services/              Regras usadas pelas rotas
+    gemini.py            Chamadas ao Gemini com troca automática de modelo
+    central.py           Central de Soluções: leitura, busca online e na base local
+    central_import.py    Importação de módulos inteiros (segundo plano)
+    knowledge.py         Busca de texto na base de procedimentos (FTS5)
+    sgd.py               Regras do registro SGD (o texto que o Gemini segue)
+    transcription.py     Texto da conversa, Gemini Live e transcrição de reserva
+    media.py             Gravações salvas no disco
+    presence.py          Quem está online
+static/                  Frontend (HTML, CSS e JavaScript sem build)
+  index.html             Estrutura das telas e textos da interface
+  css/                   Estilos por assunto (base, player de áudio, gravação, admin, histórico...)
+  js/                    Código do navegador por assunto. A ordem dos <script> no index.html
+                         importa: core.js primeiro e main.js por último
+  img/                   Logo e ícones
+scripts/                 Ferramentas de manutenção (ex.: diagnostico_usuarios.py)
+tests/                   Testes automáticos (pytest) — veja "Rodar os testes"
+data/, storage/          Banco e gravações (não vão para o Git)
+.env                     Configurações e segredos locais (não compartilhe nem envie ao Git)
+```
+
+Exemplos: o texto que orienta o Gemini a escrever o registro fica em `jdrel/services/sgd.py`; a tela de Suporte IA Web fica em `static/index.html` com o comportamento em `static/js/capture.js` e `static/js/sgd.js`.
 
 O VS Code pode editar todos esses arquivos diretamente. Depois de salvar alterações em `static/`, atualize o navegador com `Ctrl+F5`. Alterações no backend com `--reload` reiniciam o servidor automaticamente. Não edite os arquivos dentro de `.venv`, `data` ou `storage`.

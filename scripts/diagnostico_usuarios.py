@@ -1,5 +1,16 @@
+"""Diagnóstico do banco: mostra qual banco está em uso e lista os usuários.
 
-from app import db, DB_PATH
+Uso (na pasta do projeto):  .venv/Scripts/python scripts/diagnostico_usuarios.py
+"""
+
+import sys
+from pathlib import Path
+
+# Permite rodar de qualquer pasta: a raiz do projeto entra no caminho de import.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from jdrel.config import DB_PATH  # noqa: E402
+from jdrel.database import db  # noqa: E402
 
 print("\n=== DIAGNÓSTICO DO BANCO JDREL HUB ===")
 print(f"Banco utilizado: {DB_PATH}")
