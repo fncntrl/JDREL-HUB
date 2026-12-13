@@ -4,7 +4,7 @@ const state = {
   displayStream: null, micStream: null, chunkers: [], videoRecorder: null, maxVideoMb: 500,
   capturedFrames: [], lastFramePixels: null, lastFrameSecond: 0,
   frameTimer: null, stopping: false, transcripts: [], analysis: null, articles: [],
-  fullRecorders: {}, frameIndex: 0,
+  fullRecorders: {}, frameIndex: 0, liveTranscribers: {}, interim: {},
 };
 
 async function api(url, options = {}) {
@@ -80,9 +80,7 @@ function showView(view) {
 async function refreshStatus() {
   try {
     const data = await api('/api/status');
-    $('groqBadge').classList.toggle('ok', data.groq_configured);
     $('geminiBadge').classList.toggle('ok', data.gemini_configured);
-    $('groqBadge').innerHTML = `<i></i> GROQ · ${data.groq_configured ? 'ATIVA' : 'não configurada'}`;
     $('geminiBadge').innerHTML = `<i></i> GEMINI · ${data.gemini_configured ? 'ATIVO' : 'não configurado'}`;
     $('knowledgeCount').textContent = data.knowledge_count || 0;
     if (data.max_video_mb) { state.maxVideoMb = data.max_video_mb; updateVideoEstimate(); }
@@ -149,19 +147,25 @@ async function startCapture() {
     return;
   }
   $('startBtn').disabled = true;
+  const videoQualityKey = selectedVideoQuality();
+  const videoQuality = VIDEO_QUALITY[videoQualityKey];
   let display;
   try {
     // A chamada de compartilhamento ocorre diretamente a partir do clique do usuário.
-    display = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 10, max: 15 } }, audio: true });
+    display = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: videoQuality.fps, max: videoQuality.fps }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: true,
+    });
   } catch (error) {
     $('startBtn').disabled = false;
     if (error.name !== 'NotAllowedError') toast(`Não foi possível iniciar o compartilhamento: ${error.message}`, 'error');
     return;
   }
   state.displayStream = display;
-  // Conteúdo de tela: o codificador prioriza nitidez (textos, mensagens de erro) em vez de movimento.
+  // 'detail' prioriza nitidez (textos, mensagens de erro); 'motion' (perfil Fluida), quadros por segundo.
   const displayVideoTrack = display.getVideoTracks()[0];
-  if (displayVideoTrack && 'contentHint' in displayVideoTrack) displayVideoTrack.contentHint = 'detail';
+  if (displayVideoTrack && 'contentHint' in displayVideoTrack) displayVideoTrack.contentHint = videoQuality.hint;
+  const deliveredFps = Math.round(displayVideoTrack?.getSettings?.().frameRate || 0);
   let mic = null;
   try {
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -186,6 +190,11 @@ async function startCapture() {
   resetScreenThumb();
   state.stopping = false;
   state.transcripts = [];
+  state.pendingAudio = 0;
+  state.pendingWarned = false;
+  state.transcribeErrorShown = false;
+  state.liveTranscribers = {};
+  state.interim = {};
   state.analysis = null;
   state.articles = [];
   state.capturedFrames = [];
@@ -224,19 +233,22 @@ async function startCapture() {
     updatePill('clientAudioPill', 'ATIVO', true);
     $('clientAudioInfo').textContent = 'Áudio capturado do compartilhamento de tela';
     const clientStream = new MediaStream([systemTrack]);
+    state.liveTranscribers.cliente = createLiveTranscriber(clientStream, 'cliente');
     state.chunkers.push(createAudioChunker(clientStream, 'cliente'));
     state.fullRecorders.cliente = startFullRecorder(clientStream);
     audioPlayers.cliente.startLive(clientStream);
   } else {
     setStatus('systemStatus', 'systemDot', 'INDISPONÍVEL', false);
     updatePill('clientAudioPill', 'INDISPONÍVEL', false);
-    $('clientAudioInfo').textContent = 'O navegador/sistema não forneceu áudio. A captura de tela continua ativa.';
+    $('clientAudioInfo').textContent = 'Sem áudio do cliente: compartilhe uma guia do Chrome e marque "Compartilhar áudio da guia" (ou tela inteira com "Compartilhar áudio do sistema").';
+    toast('O compartilhamento veio sem áudio, então a fala do cliente não será transcrita. Para capturar o áudio, encerre e compartilhe uma guia do Chrome marcando "Compartilhar áudio da guia", ou a tela inteira com "Compartilhar áudio do sistema". Compartilhar só uma janela não envia áudio.', 'error');
   }
   if (mic?.getAudioTracks().length) {
     setStatus('micStatus', 'micDot', 'ATIVO', true);
     updatePill('techAudioPill', 'ATIVO', true);
     $('techAudioInfo').textContent = 'Microfone do técnico capturado separadamente';
     const techStream = new MediaStream([mic.getAudioTracks()[0]]);
+    state.liveTranscribers.tecnico = createLiveTranscriber(techStream, 'tecnico');
     state.chunkers.push(createAudioChunker(techStream, 'tecnico'));
     state.fullRecorders.tecnico = startFullRecorder(techStream);
     audioPlayers.tecnico.startLive(techStream);
@@ -247,14 +259,22 @@ async function startCapture() {
   }
   setStatus('screenStatus', 'screenDot', 'ATIVA', true);
   setStatus('recordStatus', 'recordDot', 'EM ANDAMENTO', true);
-  if ($('saveScreenVideo').checked) state.videoRecorder = startScreenRecorder(display.getVideoTracks()[0], selectedVideoQuality());
+  if ($('saveScreenVideo').checked) {
+    state.videoRecorder = startScreenRecorder(display.getVideoTracks()[0], videoQualityKey);
+    if (state.videoRecorder && deliveredFps) {
+      const size = displayVideoTrack.getSettings();
+      const capped = deliveredFps < videoQuality.fps ? ` (o navegador limitou; pedido: ${videoQuality.fps} fps)` : '';
+      toast(`Gravando a tela em ${size.width}×${size.height} a ${deliveredFps} fps${capped}.`, '');
+    }
+  }
   setVideoOptionsLocked(true);
 
   state.timer = setInterval(() => { $('timer').textContent = fmtDuration((Date.now() - state.startedAt) / 1000); }, 1000);
   captureFrameIfRelevant();
   state.frameTimer = setInterval(captureFrameIfRelevant, 12000);
+  state.transcribeTimer = setInterval(() => transcribePending(), 30000);
   display.getVideoTracks()[0].addEventListener('ended', () => { if (!state.stopping) stopCapture(); }, { once: true });
-  toast('Atendimento iniciado. A transcrição é enviada em blocos de aproximadamente 10 segundos. Confira se a Groq está configurada.', 'success');
+  toast('Atendimento iniciado. A transcrição ao vivo começa em instantes: as falas aparecem enquanto são ditas.', 'success');
 }
 
 // ============================================================
@@ -700,11 +720,12 @@ $('videoModalClose').addEventListener('click', closeVideoModal);
 $('videoModal').addEventListener('click', (event) => { if (event.target === $('videoModal')) closeVideoModal(); });
 document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeVideoModal(); });
 
-// Perfis de qualidade da gravação da tela (bitrate alvo do codificador).
+// Perfis de qualidade da gravação da tela: quadros por segundo, bitrate alvo
+// e dica ao codificador ('detail' prioriza texto nítido; 'motion', fluidez).
 const VIDEO_QUALITY = {
-  economy: { label: 'Econômica', bitsPerSecond: 600000 },
-  high: { label: 'Alta', bitsPerSecond: 1500000 },
-  max: { label: 'Máxima', bitsPerSecond: 2500000 },
+  economy: { label: 'Econômica', fps: 10, bitsPerSecond: 600000, hint: 'detail' },
+  high: { label: 'Alta', fps: 30, bitsPerSecond: 2500000, hint: 'detail' },
+  max: { label: 'Fluida', fps: 60, bitsPerSecond: 6000000, hint: 'motion' },
 };
 const VIDEO_QUALITY_KEY = 'jdrel.screenVideoQuality';
 
@@ -717,11 +738,11 @@ function selectedVideoQuality() {
 function updateVideoEstimate() {
   const enabled = $('saveScreenVideo').checked;
   $('screenVideoQuality').closest('.video-options').classList.toggle('is-off', !enabled);
-  const { bitsPerSecond } = VIDEO_QUALITY[selectedVideoQuality()];
+  const { bitsPerSecond, fps } = VIDEO_QUALITY[selectedVideoQuality()];
   const mbPerMinute = (bitsPerSecond * 60) / 8 / (1024 * 1024);
   const minutes = Math.floor((state.maxVideoMb || 500) / mbPerMinute);
   const fit = minutes >= 60 ? `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, '0')}` : `${minutes} min`;
-  $('screenVideoEstimate').textContent = enabled ? `até ~${mbPerMinute.toFixed(1)} MB/min · cabe ~${fit}` : 'Vídeo da tela não será salvo';
+  $('screenVideoEstimate').textContent = enabled ? `${fps} fps · até ~${mbPerMinute.toFixed(1)} MB/min · cabe ~${fit}` : 'Vídeo da tela não será salvo';
 }
 
 function setVideoOptionsLocked(locked) {
@@ -746,8 +767,11 @@ function startScreenRecorder(videoTrack, qualityKey = 'high') {
   const quality = VIDEO_QUALITY[qualityKey] || VIDEO_QUALITY.high;
   // AV1 comprime melhor, mas exige mais processador: só nas qualidades altas e em máquinas com 8+ núcleos.
   const allowAv1 = qualityKey !== 'economy' && (navigator.hardwareConcurrency || 0) >= 8;
+  // 60 fps: H.264 primeiro, que costuma usar a placa de vídeo e não sobrecarrega o processador.
+  const fluid = quality.fps >= 60;
   const candidates = [
-    ...(allowAv1 ? ['video/webm;codecs=av01'] : []),
+    ...(fluid ? ['video/webm;codecs=h264'] : []),
+    ...(allowAv1 && !fluid ? ['video/webm;codecs=av01'] : []),
     'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm',
   ].filter((type) => MediaRecorder.isTypeSupported(type));
   const stream = new MediaStream([videoTrack]);
@@ -795,6 +819,209 @@ async function finalizeScreenPreview(blob, durationSeconds, poster) {
   } catch (error) {
     setScreenRecStatus(`Só neste navegador · falha ao salvar: ${error.message}`, 'warn');
   }
+}
+
+// ============================================================
+// TRANSCRIÇÃO AO VIVO (Gemini Live)
+// ============================================================
+// Cada fonte (cliente e técnico) abre uma sessão WebSocket com o Gemini Live.
+// O áudio vai em blocos de 100 ms (PCM 16 kHz) e o texto volta enquanto a
+// pessoa fala: rascunhos (interim) e a frase final a cada pausa. A chave fica
+// no servidor; o navegador usa um token temporário de uso único.
+// Se o ao vivo falhar, os trechos de 10 s ficam pendentes e a transcrição em
+// lote (transcribePending) cobre a lacuna.
+const PCM_WORKLET = `class PcmTap extends AudioWorkletProcessor{constructor(){super();this.buf=new Int16Array(1600);this.n=0}process(inputs){const ch=inputs[0]&&inputs[0][0];if(ch){for(let i=0;i<ch.length;i++){const s=Math.max(-1,Math.min(1,ch[i]));this.buf[this.n++]=s<0?s*32768:s*32767;if(this.n===1600){this.port.postMessage(this.buf.buffer,[this.buf.buffer]);this.buf=new Int16Array(1600);this.n=0}}}return true}}registerProcessor('pcm-tap',PcmTap);`;
+const LIVE_SESSION_MS = 9 * 60 * 1000; // a sessão do Gemini dura no máximo 10 min
+const LIVE_MAX_QUEUE = 600;             // até 60 s de áudio guardados durante reconexões
+let liveAudioCtxPromise = null;
+
+function getLiveAudioContext() {
+  if (!liveAudioCtxPromise) {
+    liveAudioCtxPromise = (async () => {
+      const ctx = new AudioContext({ sampleRate: 16000 });
+      const url = URL.createObjectURL(new Blob([PCM_WORKLET], { type: 'application/javascript' }));
+      try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+      return ctx;
+    })().catch((error) => { liveAudioCtxPromise = null; throw error; });
+  }
+  return liveAudioCtxPromise.then(async (ctx) => { if (ctx.state === 'suspended') await ctx.resume(); return ctx; });
+}
+
+function bufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+function createLiveTranscriber(stream, source) {
+  const attendanceId = state.attendanceId;
+  const createdAt = Date.now();
+  const baseOffset = (createdAt - state.startedAt) / 1000;
+  const queue = [];
+  let ws = null;
+  let ready = false;
+  let stopped = false;
+  let gaveUp = false;
+  let everReady = false; // só cobre trechos depois que a sessão abriu de fato
+  let failures = 0;
+  let coveredSince = createdAt; // null: o ao vivo não cobre o áudio atual
+  let framesSeen = 0;           // blocos de 100 ms desde o início (relógio do áudio)
+  let sessionStartFrame = 0;
+  let activityStart = null;
+  let rotateTimer = null;
+  let finalWaiter = null;
+  let audioNodes = [];
+  let unsaved = [];
+  let saveTimer = null;
+
+  const now = () => (Date.now() - state.startedAt) / 1000;
+  const round2 = (value) => Math.round(value * 100) / 100;
+
+  const saveNow = async () => {
+    clearTimeout(saveTimer); saveTimer = null;
+    if (!unsaved.length) return;
+    const batch = unsaved.splice(0, 50);
+    try { await api(`/api/attendances/${attendanceId}/live-segments`, { method: 'POST', body: { segments: batch } }); }
+    catch (_) { unsaved.unshift(...batch); }
+    if (unsaved.length && !saveTimer) saveTimer = setTimeout(saveNow, 3000);
+  };
+  const scheduleSave = () => { if (!saveTimer) saveTimer = setTimeout(saveNow, 1500); };
+
+  const giveUp = (reason) => {
+    if (gaveUp) return;
+    gaveUp = true; coveredSince = null; ready = false;
+    try { ws?.close(); } catch (_) { /* já fechado */ }
+    state.interim[source] = ''; renderTranscript();
+    toast(`Transcrição ao vivo do ${source} indisponível${reason ? ` (${reason})` : ''}. O áudio continua salvo e será transcrito em lote.`, 'error');
+  };
+
+  const flush = () => {
+    while (ready && ws && ws.readyState === WebSocket.OPEN && queue.length) {
+      ws.send(JSON.stringify({ realtimeInput: { audio: { data: bufferToBase64(queue.shift()), mimeType: 'audio/pcm;rate=16000' } } }));
+    }
+  };
+
+  const onFrame = (buffer) => {
+    if (stopped || gaveUp) return;
+    framesSeen++;
+    queue.push(buffer);
+    if (queue.length > LIVE_MAX_QUEUE) { queue.shift(); coveredSince = null; } // áudio perdido: o lote cobre
+    flush();
+  };
+
+  const handleMessage = async (socket, event) => {
+    let msg;
+    try { msg = JSON.parse(typeof event.data === 'string' ? event.data : await event.data.text()); } catch (_) { return; }
+    if (socket !== ws && !finalWaiter) return;
+    if (msg.setupComplete) {
+      ready = true; everReady = true; failures = 0;
+      sessionStartFrame = framesSeen - queue.length; // primeiro bloco desta sessão
+      if (coveredSince === null && !gaveUp) coveredSince = Date.now();
+      flush();
+      return;
+    }
+    if (msg.voiceActivity?.type === 'ACTIVITY_START') {
+      const offset = parseFloat(msg.voiceActivity.audioOffset) || 0;
+      activityStart = baseOffset + sessionStartFrame * 0.1 + offset;
+    }
+    const content = msg.serverContent;
+    if (!content) return;
+    if (content.interimInputTranscription?.text) {
+      state.interim[source] = content.interimInputTranscription.text;
+      if (attendanceId === state.attendanceId) renderTranscript();
+    }
+    const text = content.inputTranscription?.text?.trim();
+    if (text) {
+      const end = now();
+      const segment = { source, start: round2(Math.max(0, activityStart ?? end - 3)), end: round2(end), text: text.slice(0, 5000) };
+      activityStart = null;
+      state.interim[source] = '';
+      if (attendanceId === state.attendanceId) {
+        state.transcripts.push(segment);
+        state.transcripts.sort((a, b) => a.start - b.start);
+        renderTranscript();
+        $('transcriptionStatus').textContent = `${state.transcripts.length} fala(s) · transcrição ao vivo`;
+      }
+      unsaved.push(segment); scheduleSave();
+      if (finalWaiter) finalWaiter();
+    }
+  };
+
+  // Encerra uma sessão sem perder a última frase: avisa o fim do áudio e
+  // espera a frase final (até 3 s) antes de fechar.
+  const endSession = (socket) => new Promise((resolve) => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) { resolve(); return; }
+    const done = () => { finalWaiter = null; clearTimeout(timer); try { socket.close(); } catch (_) { /* ok */ } resolve(); };
+    const timer = setTimeout(done, 3000);
+    finalWaiter = state.interim[source] ? done : null;
+    if (!finalWaiter) setTimeout(done, 600);
+    try { socket.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } })); } catch (_) { done(); }
+  });
+
+  const retry = (reason) => {
+    if (stopped || gaveUp) return;
+    failures++;
+    if (failures > 3) { giveUp(reason); return; }
+    setTimeout(connect, 1000 * failures);
+  };
+
+  const connect = async () => {
+    if (stopped || gaveUp) return;
+    ready = false;
+    let info;
+    try { info = await api(`/api/attendances/${attendanceId}/live-token`, { method: 'POST' }); }
+    catch (error) { retry(error.message); return; }
+    if (stopped || gaveUp) return;
+    const socket = new WebSocket(`${info.ws_url}?access_token=${encodeURIComponent(info.token)}`);
+    ws = socket;
+    socket.onopen = () => socket.send(JSON.stringify({ setup: info.setup }));
+    socket.onmessage = (event) => handleMessage(socket, event);
+    socket.onclose = (event) => {
+      if (socket !== ws) return; // sessão antiga, trocada de propósito
+      ready = false;
+      if (!stopped) retry(event.reason || `conexão encerrada (${event.code})`);
+    };
+    clearTimeout(rotateTimer);
+    rotateTimer = setTimeout(rotate, LIVE_SESSION_MS);
+  };
+
+  const rotate = async () => {
+    if (stopped || gaveUp) return;
+    const old = ws;
+    ready = false;  // os blocos novos esperam na fila
+    ws = null;
+    await endSession(old);
+    connect();
+  };
+
+  (async () => {
+    try {
+      const ctx = await getLiveAudioContext();
+      const input = ctx.createMediaStreamSource(stream);
+      const tap = new AudioWorkletNode(ctx, 'pcm-tap');
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      tap.port.onmessage = (event) => onFrame(event.data);
+      input.connect(tap); tap.connect(mute); mute.connect(ctx.destination);
+      audioNodes = [input, tap, mute];
+    } catch (error) { giveUp(error.message); return; }
+    connect();
+  })();
+
+  return {
+    // O trecho de 10 s que começou em chunkStartMs já está coberto pelo ao vivo?
+    covers: (chunkStartMs) => everReady && coveredSince !== null && coveredSince <= chunkStartMs,
+    stop: async () => {
+      stopped = true;
+      clearTimeout(rotateTimer);
+      audioNodes.forEach((node) => { try { node.disconnect(); } catch (_) { /* ok */ } });
+      if (ready && ws) { flush(); await endSession(ws); } else { try { ws?.close(); } catch (_) { /* ok */ } }
+      state.interim[source] = '';
+      if (attendanceId === state.attendanceId) renderTranscript();
+      await saveNow();
+    },
+  };
 }
 
 // Grava o áudio em trechos de ~10 s SEM interrupção: o próximo gravador começa
@@ -873,19 +1100,67 @@ async function uploadAudioChunk(blob, source, offset, part) {
   form.append('source', source);
   form.append('offset_seconds', String(offset));
   form.append('chunk_index', String(part));
+  // Trecho já coberto pela transcrição ao vivo: o servidor não o transcreve de novo.
+  const live = state.liveTranscribers?.[source]?.covers(state.startedAt + offset * 1000);
+  form.append('live', live ? '1' : '0');
   const extension = blob.type.includes('mp4') ? 'mp4' : blob.type.includes('ogg') ? 'ogg' : 'webm';
   form.append('audio', blob, `${source}-${part}.${extension}`);
   const result = await api(`/api/attendances/${state.attendanceId}/transcribe`, { method: 'POST', body: form });
+  if (result.live) return;
   if (result.transcribed && result.segments?.length) {
     state.transcripts.push(...result.segments);
     state.transcripts.sort((a, b) => a.start - b.start);
     renderTranscript();
     $('transcriptionStatus').textContent = `${state.transcripts.length} falas reconhecidas`;
     $('analyzeBtn').disabled = !!state.displayStream && !state.stopping;
-  } else if (result.saved) {
-    $('transcriptionStatus').textContent = 'Áudio salvo, mas sem transcrição: configure a chave da Groq em Chaves API & Conta.';
+  } else if (result.pending) {
+    state.pendingAudio = (state.pendingAudio || 0) + 1;
+    $('transcriptionStatus').textContent = `${state.transcripts.length} fala(s) transcrita(s) · ${state.pendingAudio} trecho(s) aguardando a próxima transcrição automática`;
+    if (result.message && !state.pendingWarned) { state.pendingWarned = true; toast(result.message, ''); }
+    return;
   }
   if (result.message && !result.transcribed) toast(result.message, '');
+}
+
+// Junta a lista do servidor com falas locais que ainda não chegaram a ele
+// (frases ao vivo aguardando o salvamento), sem duplicar.
+function mergeTranscripts(serverSegments, localSegments) {
+  const key = (item) => `${item.source}|${String(item.text || '').trim()}`;
+  const known = new Set(serverSegments.map(key));
+  const merged = [...serverSegments, ...localSegments.filter((item) => !known.has(key(item)))];
+  return merged.sort((a, b) => a.start - b.start);
+}
+
+// Transcrição automática pelo Gemini: a cada 30 s durante a gravação e ao encerrar.
+// Só uma chamada por vez; a chamada final espera a que estiver em andamento.
+async function transcribePending({ final = false } = {}) {
+  if (state.transcribingPromise) {
+    if (!final) return;
+    await state.transcribingPromise.catch(() => {});
+  }
+  const attendanceId = state.attendanceId;
+  if (!attendanceId || (!final && !state.pendingAudio)) return;
+  if (final && state.pendingAudio) $('transcriptionStatus').textContent = 'Transcrevendo o áudio com o Gemini…';
+  state.transcribingPromise = (async () => {
+    const result = await api(`/api/attendances/${attendanceId}/transcribe-pending`, { method: 'POST' });
+    if (attendanceId !== state.attendanceId) return;
+    state.pendingAudio = result.pending || 0;
+    if (Array.isArray(result.segments) && result.segments.length) {
+      state.transcripts = mergeTranscripts(result.segments, state.transcripts);
+      renderTranscript();
+    }
+    if (!final && !state.stopping) {
+      $('transcriptionStatus').textContent = `${state.transcripts.length} fala(s) transcrita(s) pelo Gemini${state.pendingAudio ? ` · ${state.pendingAudio} trecho(s) aguardando` : ''}`;
+    }
+    if (result.error && !state.transcribeErrorShown) {
+      state.transcribeErrorShown = true;
+      toast(result.error, 'error');
+    }
+  })();
+  try { await state.transcribingPromise; }
+  catch (error) {
+    if (!state.transcribeErrorShown) { state.transcribeErrorShown = true; toast(`Falha na transcrição automática: ${error.message}`, 'error'); }
+  } finally { state.transcribingPromise = null; }
 }
 
 function captureFrameIfRelevant() {
@@ -921,7 +1196,8 @@ function captureFrameIfRelevant() {
 
 function renderTranscript() {
   const container = $('transcriptList');
-  if (!state.transcripts.length) {
+  const interim = Object.entries(state.interim || {}).filter(([, text]) => text);
+  if (!state.transcripts.length && !interim.length) {
     container.innerHTML = '<div class="empty-state"><span>✎</span><b>A transcrição aparecerá aqui</b><small>As falas do cliente e do técnico serão identificadas pela origem do áudio.</small></div>';
     return;
   }
@@ -929,6 +1205,9 @@ function renderTranscript() {
     const client = item.source === 'cliente';
     const source = client ? 'CLIENTE · ÁUDIO DO SISTEMA' : 'TÉCNICO · MICROFONE';
     return `<div class="transcript-line"><span class="transcript-time">${fmtTranscriptTime(item.start)}</span><div class="transcript-content"><span class="speaker ${client ? 'client' : 'tech'}">${source}</span><div class="transcript-text">${escapeHtml(item.text || '')}</div></div></div>`;
+  }).join('') + interim.map(([source, text]) => {
+    const client = source === 'cliente';
+    return `<div class="transcript-line transcript-interim"><span class="transcript-time">agora</span><div class="transcript-content"><span class="speaker ${client ? 'client' : 'tech'}">${client ? 'CLIENTE' : 'TÉCNICO'} · FALANDO…</span><div class="transcript-text">${escapeHtml(text)}</div></div></div>`;
   }).join('');
   container.scrollTop = container.scrollHeight;
 }
@@ -948,7 +1227,7 @@ async function stopCapture() {
   $('captureState').className = 'state-pill state-warn';
   $('captureState').innerHTML = '<i></i> Finalizando';
   $('transcriptionStatus').textContent = 'Enviando os últimos trechos…';
-  clearInterval(state.timer); clearInterval(state.frameTimer);
+  clearInterval(state.timer); clearInterval(state.frameTimer); clearInterval(state.transcribeTimer);
   $('timer').textContent = fmtDuration((Date.now() - state.startedAt) / 1000);
   const captureSeconds = (Date.now() - state.startedAt) / 1000;
   // Para as gravações completas junto com os trechos, para a prévia cobrir tudo.
@@ -965,9 +1244,14 @@ async function stopCapture() {
   try {
     await Promise.all(state.chunkers.map((chunker) => chunker.stop()));
     state.chunkers = [];
+    // Depois dos trechos: a cobertura do ao vivo já foi informada em cada envio.
+    await Promise.all(Object.values(state.liveTranscribers || {}).map((live) => live.stop()));
+    state.liveTranscribers = {};
     await saveCapturedFrames();
     await api(`/api/attendances/${state.attendanceId}/finish`, { method: 'POST' });
   } catch (error) { toast(`Ocorreu um erro ao finalizar: ${error.message}`, 'error'); }
+  // Transcreve o restante já ao encerrar, em paralelo com o envio das prévias.
+  const finalTranscription = transcribePending({ final: true });
 
   // Prévias da gravação completa (áudio de cada fonte e tela), salvas no servidor.
   await Promise.all([
@@ -993,6 +1277,7 @@ async function stopCapture() {
   setStatus('micStatus', 'micDot', 'ENCERRADO', false);
   setStatus('screenStatus', 'screenDot', 'INATIVA', false);
   setStatus('recordStatus', 'recordDot', 'SALVA / ENCERRADA', false);
+  await finalTranscription;
   $('captureState').className = 'state-pill state-idle';
   $('captureState').innerHTML = '<i></i> Atendimento encerrado';
   $('aiState').className = 'state-pill state-warn';
@@ -1000,8 +1285,10 @@ async function stopCapture() {
   $('startBtn').disabled = false;
   setVideoOptionsLocked(false);
   $('stopBtn').disabled = true;
-  $('analyzeBtn').disabled = !state.transcripts.length && !$('technicianNotes').value.trim();
-  $('transcriptionStatus').textContent = state.transcripts.length ? `${state.transcripts.length} falas transcritas` : 'Sem transcrição automática · verifique a chave Groq e os erros exibidos';
+  $('analyzeBtn').disabled = !state.transcripts.length && !state.pendingAudio && !$('technicianNotes').value.trim();
+  $('transcriptionStatus').textContent = state.transcripts.length
+    ? `${state.transcripts.length} falas transcritas${state.pendingAudio ? ` · ${state.pendingAudio} trecho(s) não transcritos (Analisar tenta de novo)` : ''}`
+    : state.pendingAudio ? `${state.pendingAudio} trecho(s) não transcritos · clique em Analisar para tentar de novo` : 'Nenhuma fala reconhecida · confira se o áudio foi compartilhado e a chave do Gemini';
   toast('Atendimento encerrado e arquivos enviados. Revise a transcrição e analise para gerar o SGD.', 'success');
 }
 
@@ -1026,11 +1313,18 @@ $('analyzeBtn').addEventListener('click', async () => {
   $('analyzeBtn').disabled = true;
   $('aiState').className = 'state-pill state-warn';
   $('aiState').innerHTML = '<i></i> Analisando';
-  $('analysisResult').innerHTML = '<div class="empty-state compact"><span>◌</span><b>Gemini analisando o atendimento…</b><small>Cruzando transcrição, notas e quadros de tela capturados.</small></div>';
+  $('analysisResult').innerHTML = `<div class="empty-state compact"><span>◌</span><b>Gemini analisando o atendimento…</b><small>${state.pendingAudio ? 'Transcrevendo o áudio salvo e depois cruzando' : 'Cruzando'} transcrição, notas e quadros de tela capturados.</small></div>`;
   try {
     const result = await api(`/api/attendances/${state.attendanceId}/analyze`, { method: 'POST', body: { notes: $('technicianNotes').value } });
     state.analysis = result.analysis;
     state.articles = result.articles || [];
+    if (Array.isArray(result.segments)) {
+      state.transcripts = result.segments;
+      state.pendingAudio = 0;
+      renderTranscript();
+      $('transcriptionStatus').textContent = `${state.transcripts.length} falas transcritas${result.gemini_transcribed_chunks ? ' (Gemini)' : ''}`;
+    }
+    if (result.transcription_warning) toast(result.transcription_warning, 'error');
     renderAnalysis(state.analysis);
     renderArticles(state.articles);
     $('aiState').className = 'state-pill state-live';
@@ -1220,9 +1514,7 @@ async function openAttendance(id) {
 async function loadSettings() {
   try {
     const data = await api('/api/admin/settings');
-    $('groqConfigured').textContent = data.groq_configured ? 'Chave cadastrada no backend' : 'Não configurada';
     $('geminiConfigured').textContent = data.gemini_configured ? 'Chave cadastrada no backend' : 'Não configurada';
-    $('groqModel').value = data.groq_model;
     $('geminiModel').value = data.gemini_model;
     $('centralUrl').value = data.central_url;
     $('settingsKnowledgeCount').textContent = `${data.knowledge_count} artigos`;
@@ -1236,20 +1528,44 @@ $('settingsForm').addEventListener('submit', async (event) => {
   try {
     const data = await api('/api/admin/settings', {
       method: 'POST', body: {
-        groq_api_key: $('groqKey').value,
         gemini_api_key: $('geminiKey').value,
-        groq_model: $('groqModel').value,
         gemini_model: $('geminiModel').value,
         central_url: $('centralUrl').value,
       },
     });
-    $('groqKey').value = ''; $('geminiKey').value = '';
-    $('groqConfigured').textContent = data.groq_configured ? 'Chave cadastrada no backend' : 'Não configurada';
+    $('geminiKey').value = '';
     $('geminiConfigured').textContent = data.gemini_configured ? 'Chave cadastrada no backend' : 'Não configurada';
-    $('settingsMessage').textContent = 'Configurações salvas.';
+    const checks = Object.values(data.checks || {}).map((msg) => `Gemini: ${msg}`);
+    $('settingsMessage').textContent = ['Configurações salvas.', ...checks].join(' · ');
     await refreshStatus();
     toast('Integrações atualizadas com armazenamento protegido no backend.', 'success');
   } catch (error) { $('settingsMessage').textContent = error.message; toast(error.message, 'error'); }
+});
+async function testApiKey(provider) {
+  const input = $('geminiKey');
+  const help = $('geminiConfigured');
+  help.textContent = 'Testando…';
+  try {
+    const result = await api('/api/admin/settings/test', {
+      method: 'POST', body: { provider, api_key: input.value, model: provider === 'gemini' ? $('geminiModel').value : '' },
+    });
+    help.textContent = (result.status === 'ok' ? '✓ ' : '⚠ ') + result.message;
+    toast(result.message, result.status === 'ok' ? 'success' : 'error');
+  } catch (error) { help.textContent = error.message; toast(error.message, 'error'); }
+}
+$('testGeminiBtn').addEventListener('click', () => testApiKey('gemini'));
+$('articleForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('articleMessage').textContent = 'Salvando…';
+  try {
+    const data = await api('/api/admin/knowledge/add', {
+      method: 'POST', body: { title: $('articleTitle').value, url: $('articleUrl').value, body: $('articleBody').value },
+    });
+    $('articleTitle').value = ''; $('articleUrl').value = ''; $('articleBody').value = '';
+    $('articleMessage').textContent = `Artigo adicionado · ${data.total} artigo(s) na base.`;
+    await refreshStatus(); await loadSettings();
+    toast('Artigo adicionado à base da Central.', 'success');
+  } catch (error) { $('articleMessage').textContent = error.message; toast(error.message, 'error'); }
 });
 $('knowledgeForm').addEventListener('submit', async (event) => {
   event.preventDefault();

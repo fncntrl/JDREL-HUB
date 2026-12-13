@@ -12,6 +12,7 @@ import mimetypes
 import os
 import re
 import secrets
+import asyncio
 import sqlite3
 import threading
 import time
@@ -39,6 +40,13 @@ load_dotenv(BASE_DIR / ".env", override=False)
 
 DEFAULT_GROQ_MODEL = "whisper-large-v3-turbo"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+# Modelo de transcrição ao vivo (Live API, WebSocket).
+DEFAULT_GEMINI_LIVE_MODEL = "gemini-3.5-transcribe-live"
+GEMINI_LIVE_WS_URL = (
+    "wss://generativelanguage.googleapis.com/ws/"
+    "google.ai.generativelanguage.v1beta.GenerativeService."
+    "BidiGenerateContentConstrained"
+)
 DEFAULT_CENTRAL_URL = (
     "https://suporte.dominioatendimento.com/central/faces/central-solucoes.html"
 )
@@ -154,9 +162,34 @@ def _migration_2_knowledge_fts(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_3_audio_chunks(conn: sqlite3.Connection) -> None:
+    """Registro de cada trecho de áudio, para transcrever depois os que faltarem."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS audio_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            attendance_id TEXT NOT NULL
+                REFERENCES attendances(id) ON DELETE CASCADE,
+            source TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL DEFAULT 0,
+            offset_seconds REAL NOT NULL DEFAULT 0,
+            rel_path TEXT NOT NULL,
+            mime TEXT NOT NULL DEFAULT 'audio/webm',
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            transcribed INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_audio_chunks_pending
+        ON audio_chunks(attendance_id, transcribed, source, offset_seconds);
+        """
+    )
+
+
 MIGRATIONS = [
     _migration_1_transcript_segments,
     _migration_2_knowledge_fts,
+    _migration_3_audio_chunks,
 ]
 
 
@@ -1011,6 +1044,7 @@ async def transcribe_chunk(
     source: str = Form(...),
     offset_seconds: float = Form(0),
     chunk_index: int = Form(0),
+    live: int = Form(0),
     audio: UploadFile = File(...),
     user: dict[str, str] = Depends(get_current_user),
 ):
@@ -1056,6 +1090,48 @@ async def transcribe_chunk(
 
     path = await run_in_threadpool(_save_chunk)
 
+    mime = (
+        (audio.content_type or "audio/webm").split(";")[0].strip()
+        or "audio/webm"
+    )
+
+    def _register_chunk() -> int:
+        with db() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO audio_chunks(
+                    attendance_id, source, chunk_index, offset_seconds,
+                    rel_path, mime, size_bytes, transcribed, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    attendance_id,
+                    source,
+                    int(chunk_index),
+                    float(offset_seconds),
+                    path.relative_to(STORAGE_DIR).as_posix(),
+                    mime,
+                    len(data),
+                    # Trecho já coberto pela transcrição ao vivo.
+                    1 if live else 0,
+                    utc_now(),
+                ),
+            )
+            # Após um INSERT o lastrowid sempre existe; o "or 0" só
+            # satisfaz a tipagem (o tipo declarado é int | None).
+            return int(cursor.lastrowid or 0)
+
+    chunk_id = await run_in_threadpool(_register_chunk)
+
+    if live:
+        return {
+            "saved": True,
+            "transcribed": False,
+            "live": True,
+            "text": "",
+        }
+
     api_key = await run_in_threadpool(
         effective_setting,
         "GROQ_API_KEY",
@@ -1066,10 +1142,11 @@ async def transcribe_chunk(
         return {
             "saved": True,
             "transcribed": False,
+            "pending": True,
             "text": "",
             "message": (
-                "Áudio armazenado. Configure a chave da Groq "
-                "para transcrever automaticamente."
+                "Áudio salvo. O Gemini transcreve automaticamente "
+                "a cada 30 segundos e ao encerrar o atendimento."
             ),
         }
 
@@ -1120,8 +1197,13 @@ async def transcribe_chunk(
             return {
                 "saved": True,
                 "transcribed": False,
+                "pending": True,
                 "text": "",
-                "message": detail,
+                "message": (
+                    detail
+                    + " O trecho ficou salvo e será transcrito "
+                    "pelo Gemini na análise."
+                ),
             }
 
         result = response.json()
@@ -1130,10 +1212,12 @@ async def transcribe_chunk(
         return {
             "saved": True,
             "transcribed": False,
+            "pending": True,
             "text": "",
             "message": (
                 "Não foi possível acessar a Groq: "
-                f"{str(exc)[:300]}"
+                f"{str(exc)[:300]}. O trecho ficou salvo e será "
+                "transcrito pelo Gemini na análise."
             ),
         }
 
@@ -1174,10 +1258,17 @@ async def transcribe_chunk(
     def _store_segments() -> None:
         # Inserção incremental: sem ler/regravar a transcrição inteira,
         # e sem risco de perder trechos que chegam ao mesmo tempo.
-        if segments:
-            with db() as conn:
+        with db() as conn:
+            if segments:
                 insert_segments(conn, attendance_id, segments)
 
+            # Trecho processado pela Groq (mesmo que só tivesse silêncio).
+            conn.execute(
+                "UPDATE audio_chunks SET transcribed = 1 WHERE id = ?",
+                (chunk_id,),
+            )
+
+        if segments:
             write_audit(
                 user["id"],
                 "transcription_chunk",
@@ -1719,6 +1810,7 @@ def _gemini_parts(
 async def gemini_call(
     prompt: str,
     image_paths: list[Path] | None = None,
+    extra_parts: list[dict[str, Any]] | None = None,
 ) -> str:
     api_key = await run_in_threadpool(
         effective_setting,
@@ -1743,6 +1835,9 @@ async def gemini_call(
         image_paths or [],
     )
 
+    if extra_parts:
+        parts.extend(extra_parts)
+
     url = (
         "https://generativelanguage.googleapis.com/"
         f"v1beta/models/{model}:generateContent"
@@ -1750,22 +1845,30 @@ async def gemini_call(
 
     try:
         # A chave vai no cabeçalho, não na URL (URLs acabam em logs).
-        response = await get_http_client().post(
-            url,
-            headers={"x-goog-api-key": api_key},
-            json={
-                "contents": [
-                    {
-                        "role": "user",
-                        "parts": parts,
-                    }
-                ],
-                "generationConfig": {
-                    "temperature": 0.2,
-                    "responseMimeType": "application/json",
+        # Sobrecarga temporária do Gemini (429/500/503): tenta de novo
+        # após 2 s e 6 s antes de desistir.
+        for delay in (2, 6, None):
+            response = await get_http_client().post(
+                url,
+                headers={"x-goog-api-key": api_key},
+                json={
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": parts,
+                        }
+                    ],
+                    "generationConfig": {
+                        "temperature": 0.2,
+                        "responseMimeType": "application/json",
+                    },
                 },
-            },
-        )
+            )
+
+            if response.status_code not in (429, 500, 503) or delay is None:
+                break
+
+            await asyncio.sleep(delay)
 
         if response.status_code >= 400:
             raise HTTPException(
@@ -1867,6 +1970,401 @@ def extract_json(
 
 
 # ============================================================
+# TRANSCRIÇÃO AO VIVO — GEMINI LIVE
+# ============================================================
+
+def gemini_live_setup(model: str) -> dict[str, Any]:
+    return {
+        "model": f"models/{model}",
+        "generationConfig": {"responseModalities": ["TEXT"]},
+        "inputAudioTranscription": {"languageCodes": ["pt-BR"]},
+    }
+
+
+def _utc_iso(delta_seconds: int) -> str:
+    moment = datetime.now(timezone.utc) + timedelta(seconds=delta_seconds)
+    return moment.isoformat().replace("+00:00", "Z")
+
+
+@app.post("/api/attendances/{attendance_id}/live-token")
+async def create_live_token(
+    attendance_id: str,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    """Token temporário (uso único) para o navegador abrir a sessão ao vivo.
+
+    A chave do Gemini nunca sai do servidor; o token só permite iniciar
+    uma sessão de transcrição com a configuração travada abaixo.
+    """
+    await run_in_threadpool(attendance_row, attendance_id, user)
+
+    api_key = await run_in_threadpool(
+        effective_setting,
+        "GEMINI_API_KEY",
+        "GEMINI_API_KEY",
+    )
+
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Configure a chave do Gemini em Chaves API & Conta "
+                "para a transcrição ao vivo."
+            ),
+        )
+
+    model = await run_in_threadpool(
+        effective_setting,
+        "GEMINI_LIVE_MODEL",
+        "GEMINI_LIVE_MODEL",
+        DEFAULT_GEMINI_LIVE_MODEL,
+    )
+    setup = gemini_live_setup(model)
+
+    try:
+        response = await get_http_client().post(
+            "https://generativelanguage.googleapis.com/v1beta/auth_tokens",
+            headers={"x-goog-api-key": api_key},
+            json={
+                "uses": 1,
+                "expireTime": _utc_iso(15 * 60),
+                "newSessionExpireTime": _utc_iso(60),
+                "bidiGenerateContentSetup": setup,
+            },
+            timeout=20,
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Falha ao contatar o Gemini: {str(exc)[:300]}",
+        )
+
+    if response.status_code >= 400:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"O Gemini recusou a sessão ao vivo ({response.status_code}): "
+                f"{response.text[:400]}"
+            ),
+        )
+
+    token = (response.json() or {}).get("name", "")
+
+    if not token:
+        raise HTTPException(
+            status_code=502,
+            detail="O Gemini não retornou o token da sessão ao vivo.",
+        )
+
+    return {"token": token, "ws_url": GEMINI_LIVE_WS_URL, "setup": setup}
+
+
+class LiveSegment(BaseModel):
+    source: str = Field(pattern="^(cliente|tecnico)$")
+    start: float = Field(ge=0, le=24 * 3600)
+    end: float | None = Field(default=None, ge=0, le=24 * 3600)
+    text: str = Field(min_length=1, max_length=5000)
+
+
+class LiveSegmentsInput(BaseModel):
+    segments: list[LiveSegment] = Field(default_factory=list, max_length=50)
+
+
+@app.post("/api/attendances/{attendance_id}/live-segments")
+def save_live_segments(
+    attendance_id: str,
+    payload: LiveSegmentsInput,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    attendance_row(attendance_id, user)
+
+    segments = [
+        segment.model_dump()
+        for segment in payload.segments
+        if segment.text.strip()
+    ]
+
+    if segments:
+        with db() as conn:
+            insert_segments(conn, attendance_id, segments)
+
+    return {"saved": len(segments)}
+
+
+# ============================================================
+# TRANSCRIÇÃO DE RESERVA — GEMINI
+# ============================================================
+
+# Limites por requisição: vários trechos juntos (poucas chamadas por
+# atendimento) sem passar do limite de ~20 MB de dados embutidos.
+GEMINI_AUDIO_BATCH_BYTES = 10 * 1024 * 1024
+GEMINI_AUDIO_BATCH_CHUNKS = 30
+
+
+def _pending_audio_rows(attendance_id: str) -> list[dict[str, Any]]:
+    with db() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, source, offset_seconds, rel_path, mime, size_bytes
+            FROM audio_chunks
+            WHERE attendance_id = ? AND transcribed = 0
+            ORDER BY source, offset_seconds, chunk_index
+            """,
+            (attendance_id,),
+        ).fetchall()
+
+    return [dict(row) for row in rows]
+
+
+def _batch_audio_rows(
+    rows: list[dict[str, Any]],
+) -> list[list[dict[str, Any]]]:
+    batches: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    size = 0
+
+    for row in rows:
+        if current and (
+            row["source"] != current[0]["source"]
+            or len(current) >= GEMINI_AUDIO_BATCH_CHUNKS
+            or size + row["size_bytes"] > GEMINI_AUDIO_BATCH_BYTES
+        ):
+            batches.append(current)
+            current, size = [], 0
+
+        current.append(row)
+        size += row["size_bytes"]
+
+    if current:
+        batches.append(current)
+
+    return batches
+
+
+def _audio_parts(batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    parts: list[dict[str, Any]] = []
+
+    for number, row in enumerate(batch, start=1):
+        try:
+            data = (STORAGE_DIR / row["rel_path"]).read_bytes()
+        except OSError:
+            continue
+
+        if not data:
+            continue
+
+        parts.append({"text": f"Trecho {number}:"})
+        parts.append(
+            {
+                "inlineData": {
+                    "mimeType": row["mime"] or "audio/webm",
+                    "data": base64.b64encode(data).decode(),
+                }
+            }
+        )
+
+    return parts
+
+
+def _store_gemini_batch(
+    attendance_id: str,
+    batch: list[dict[str, Any]],
+    segments: list[dict[str, Any]],
+) -> None:
+    with db() as conn:
+        if segments:
+            insert_segments(conn, attendance_id, segments)
+
+        conn.executemany(
+            "UPDATE audio_chunks SET transcribed = 1 WHERE id = ?",
+            [(row["id"],) for row in batch],
+        )
+
+
+# Uma trava por atendimento: a chamada periódica, a do Encerrar e a do
+# Analisar nunca transcrevem os mesmos trechos ao mesmo tempo.
+_transcription_locks: dict[str, asyncio.Lock] = {}
+
+
+async def transcribe_pending_with_gemini(
+    attendance_id: str,
+    user_id: str,
+) -> dict[str, Any]:
+    """Transcreve com o Gemini os trechos de áudio ainda pendentes."""
+    lock = _transcription_locks.setdefault(attendance_id, asyncio.Lock())
+
+    async with lock:
+        return await _transcribe_pending_locked(attendance_id, user_id)
+
+
+def _pending_audio_count(attendance_id: str) -> int:
+    with db() as conn:
+        return int(
+            conn.execute(
+                "SELECT COUNT(*) FROM audio_chunks "
+                "WHERE attendance_id = ? AND transcribed = 0",
+                (attendance_id,),
+            ).fetchone()[0]
+        )
+
+
+@app.post("/api/attendances/{attendance_id}/transcribe-pending")
+async def transcribe_pending(
+    attendance_id: str,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    await run_in_threadpool(attendance_row, attendance_id, user)
+
+    result = await transcribe_pending_with_gemini(attendance_id, user["id"])
+
+    return {
+        "segments": await run_in_threadpool(load_segments, attendance_id),
+        "chunks": result["chunks"],
+        "error": result["error"],
+        "pending": await run_in_threadpool(
+            _pending_audio_count, attendance_id
+        ),
+    }
+
+
+async def _transcribe_pending_locked(
+    attendance_id: str,
+    user_id: str,
+) -> dict[str, Any]:
+    rows = await run_in_threadpool(_pending_audio_rows, attendance_id)
+
+    if not rows:
+        return {"chunks": 0, "error": ""}
+
+    api_key = await run_in_threadpool(
+        effective_setting,
+        "GEMINI_API_KEY",
+        "GEMINI_API_KEY",
+    )
+
+    if not api_key:
+        return {
+            "chunks": 0,
+            "error": (
+                "Há áudio sem transcrição. Configure a chave do Gemini "
+                "em Chaves API & Conta para transcrevê-lo."
+            ),
+        }
+
+    done = 0
+
+    for batch in _batch_audio_rows(rows):
+        parts = await run_in_threadpool(_audio_parts, batch)
+        source = batch[0]["source"]
+
+        if not parts:
+            await run_in_threadpool(
+                _store_gemini_batch, attendance_id, batch, []
+            )
+            continue
+
+        speaker = (
+            "o CLIENTE (áudio do computador/ligação)"
+            if source == "cliente"
+            else "o TÉCNICO de suporte (microfone)"
+        )
+
+        prompt = f"""
+Transcreva fielmente, em português do Brasil, os trechos de áudio
+anexados. Eles são partes consecutivas de um atendimento de suporte
+técnico, e a voz principal é de {speaker}.
+
+Responda SOMENTE com JSON válido no formato:
+{{"segmentos": [{{"trecho": 1, "inicio": 0.0, "fim": 4.2, "texto": "..."}}]}}
+
+- "trecho": o número indicado no rótulo antes de cada áudio.
+- "inicio" e "fim": segundos contados a partir do começo DAQUELE trecho.
+
+REGRAS:
+- Transcreva somente o que é falado. Não resuma, não corrija e não invente.
+- Trecho com silêncio, ruído ou música: não gere segmento para ele.
+- Fala inaudível: omita, não tente adivinhar.
+- Divida falas longas em frases.
+"""
+
+        try:
+            raw = await gemini_call(prompt, extra_parts=parts)
+        except HTTPException as exc:
+            await run_in_threadpool(
+                write_audit,
+                user_id,
+                "transcription_error",
+                attendance_id,
+                f"Gemini: {str(exc.detail)[:700]}",
+            )
+            # Interrompe: os trechos restantes continuam pendentes e
+            # serão tentados de novo na próxima análise.
+            return {
+                "chunks": done,
+                "error": (
+                    "Falha ao transcrever o áudio com o Gemini: "
+                    f"{str(exc.detail)[:400]}"
+                ),
+            }
+
+        data = extract_json(raw)
+        items = data.get("segmentos") if isinstance(data, dict) else None
+        segments: list[dict[str, Any]] = []
+
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+
+            text_value = str(item.get("texto", "")).strip()
+
+            try:
+                number = int(item.get("trecho", 1))
+                start = max(0.0, min(120.0, float(item.get("inicio") or 0)))
+                end = item.get("fim")
+                end = (
+                    max(start, min(120.0, float(end)))
+                    if end is not None
+                    else None
+                )
+            except (TypeError, ValueError):
+                continue
+
+            if not text_value or not 1 <= number <= len(batch):
+                continue
+
+            offset = float(batch[number - 1]["offset_seconds"])
+
+            segments.append(
+                {
+                    "source": source,
+                    "start": round(offset + start, 2),
+                    "end": (
+                        round(offset + end, 2)
+                        if end is not None
+                        else None
+                    ),
+                    "text": text_value,
+                }
+            )
+
+        await run_in_threadpool(
+            _store_gemini_batch, attendance_id, batch, segments
+        )
+
+        done += len(batch)
+
+    await run_in_threadpool(
+        write_audit,
+        user_id,
+        "transcription_gemini",
+        attendance_id,
+        f"{done} trechos",
+    )
+
+    return {"chunks": done, "error": ""}
+
+
+# ============================================================
 # ANÁLISE DO ATENDIMENTO
 # ============================================================
 
@@ -1877,6 +2375,12 @@ async def analyze_attendance(
     user: dict[str, str] = Depends(get_current_user),
 ):
     await run_in_threadpool(attendance_row, attendance_id, user)
+
+    fallback = await transcribe_pending_with_gemini(
+        attendance_id,
+        user["id"],
+    )
+
     segments = await run_in_threadpool(load_segments, attendance_id)
 
     transcript = transcript_as_text(segments)
@@ -1885,8 +2389,11 @@ async def analyze_attendance(
         raise HTTPException(
             status_code=400,
             detail=(
-                "Ainda não há transcrição. Configure a Groq "
-                "ou informe notas do atendimento."
+                fallback["error"]
+                or (
+                    "Ainda não há transcrição. Configure a chave do "
+                    "Gemini ou informe notas do atendimento."
+                )
             ),
         )
 
@@ -1894,10 +2401,14 @@ async def analyze_attendance(
         transcript + "\n" + payload.notes
     )[:10000]
 
+    # Base pequena: todos os artigos vão para o Gemini, que compara pelo
+    # significado (não só por palavras iguais). Base grande: pré-filtro FTS.
+    total_docs = await run_in_threadpool(knowledge_count)
+
     candidates = await run_in_threadpool(
         knowledge_candidates,
         search_text,
-        limit=20,
+        limit=60 if total_docs <= 60 else 25,
     )
 
     def _list_frames() -> list[Path]:
@@ -2054,6 +2565,9 @@ ARTIGOS CANDIDATOS DA BASE LOCAL:
         "articles": selected_articles,
         "frames_used": min(len(frames), 12),
         "model": await run_in_threadpool(gemini_model),
+        "segments": segments,
+        "gemini_transcribed_chunks": fallback["chunks"],
+        "transcription_warning": fallback["error"],
     }
 
 
@@ -2427,6 +2941,123 @@ def knowledge_count() -> int:
         )
 
 
+def normalize_api_key(value: str) -> str:
+    """Remove espaços, aspas e um eventual 'NOME_DA_VARIAVEL=' colado junto."""
+    key = re.sub(r"\s+", "", value or "").strip("\"'")
+
+    if "=" in key and re.match(r"^[A-Za-z_]+=", key):
+        key = key.split("=", 1)[1].strip("\"'")
+
+    return key
+
+
+async def check_api_key(
+    provider: str,
+    api_key: str,
+    model: str = "",
+) -> tuple[str, str]:
+    """Testa a chave. Retorna (status, mensagem): ok | invalid | warning."""
+    key = normalize_api_key(api_key)
+
+    if not key:
+        return "invalid", "Nenhuma chave informada ou cadastrada."
+
+    if provider == "groq":
+        if key.startswith("xai-"):
+            return "invalid", (
+                "Esta é uma chave do Grok (xAI), não da Groq. Crie a chave "
+                "em console.groq.com/keys: ela começa com gsk_."
+            )
+
+        url = "https://api.groq.com/openai/v1/models"
+        headers = {"Authorization": f"Bearer {key}"}
+        name = "a Groq"
+    else:
+        if key.startswith(("gsk_", "xai-")):
+            return "invalid", (
+                "Esta chave não é do Google Gemini. Crie a chave em "
+                "aistudio.google.com/apikey."
+            )
+
+        model = model or gemini_model()
+        url = (
+            "https://generativelanguage.googleapis.com/"
+            f"v1beta/models/{model}"
+        )
+        headers = {"x-goog-api-key": key}
+        name = "o Gemini"
+
+    try:
+        response = await get_http_client().get(
+            url,
+            headers=headers,
+            timeout=20,
+        )
+    except httpx.HTTPError as exc:
+        return "warning", (
+            f"Não foi possível contatar {name} para testar a chave "
+            f"({str(exc)[:200]}). Verifique a internet do servidor."
+        )
+
+    code = response.status_code
+    text_value = response.text[:400]
+
+    if code < 400:
+        if provider == "gemini":
+            return "ok", f"Chave válida e modelo {model} disponível."
+        return "ok", "Chave válida."
+
+    if code in (401, 403) or "API_KEY_INVALID" in text_value:
+        return "invalid", (
+            f"{name[0].upper()}{name[1:]} recusou a chave (erro {code}). Confira se copiou "
+            "a chave inteira ou gere uma nova."
+        )
+
+    if code == 404 and provider == "gemini":
+        return "warning", (
+            f"A chave parece válida, mas o modelo '{model}' não foi "
+            "encontrado. Confira o nome do modelo Gemini."
+        )
+
+    if code == 429:
+        return "ok", (
+            "Chave válida, mas o limite de uso foi atingido agora. "
+            "Aguarde alguns minutos."
+        )
+
+    return "warning", f"Resposta inesperada de {name} ({code}): {text_value}"
+
+
+class KeyTestInput(BaseModel):
+    provider: str = Field(pattern="^(groq|gemini)$")
+    api_key: str = Field(default="", max_length=500)
+    model: str = Field(default="", max_length=100)
+
+
+@app.post("/api/admin/settings/test")
+async def test_api_key(
+    payload: KeyTestInput,
+    user: dict[str, str] = Depends(require_admin),
+):
+    env_name = (
+        "GROQ_API_KEY" if payload.provider == "groq" else "GEMINI_API_KEY"
+    )
+
+    key = payload.api_key.strip() or await run_in_threadpool(
+        effective_setting,
+        env_name,
+        env_name,
+    )
+
+    status, message = await check_api_key(
+        payload.provider,
+        key,
+        payload.model.strip(),
+    )
+
+    return {"status": status, "message": message}
+
+
 class SettingsInput(BaseModel):
     groq_api_key: str = Field(
         default="",
@@ -2455,7 +3086,7 @@ class SettingsInput(BaseModel):
 
 
 @app.post("/api/admin/settings")
-def save_settings(
+async def save_settings(
     payload: SettingsInput,
     user: dict[str, str] = Depends(require_admin),
 ):
@@ -2468,17 +3099,48 @@ def save_settings(
             detail="A URL da Central deve começar com https://",
         )
 
-    if payload.groq_api_key.strip():
-        setting_set(
-            "GROQ_API_KEY",
-            payload.groq_api_key.strip(),
+    groq_key = normalize_api_key(payload.groq_api_key)
+    gemini_key = normalize_api_key(payload.gemini_api_key)
+    checks: dict[str, str] = {}
+
+    # Testa antes de salvar: chave recusada não é gravada.
+    if groq_key:
+        status, message = await check_api_key("groq", groq_key)
+
+        if status == "invalid":
+            raise HTTPException(status_code=400, detail=f"Groq: {message}")
+
+        checks["groq"] = message
+
+    if gemini_key:
+        status, message = await check_api_key(
+            "gemini",
+            gemini_key,
+            payload.gemini_model.strip() or DEFAULT_GEMINI_MODEL,
         )
 
-    if payload.gemini_api_key.strip():
-        setting_set(
-            "GEMINI_API_KEY",
-            payload.gemini_api_key.strip(),
-        )
+        if status == "invalid":
+            raise HTTPException(status_code=400, detail=f"Gemini: {message}")
+
+        checks["gemini"] = message
+
+    return await run_in_threadpool(
+        _save_settings, payload, groq_key, gemini_key, checks, user
+    )
+
+
+def _save_settings(
+    payload: SettingsInput,
+    groq_key: str,
+    gemini_key: str,
+    checks: dict[str, str],
+    user: dict[str, str],
+) -> dict[str, Any]:
+    if groq_key:
+        setting_set("GROQ_API_KEY", groq_key)
+
+    if gemini_key:
+        setting_set("GEMINI_API_KEY", gemini_key)
 
     setting_set(
         "GROQ_MODEL",
@@ -2503,7 +3165,7 @@ def save_settings(
         "admin_settings_updated",
     )
 
-    return get_settings(user)
+    return {**get_settings(user), "checks": checks}
 
 
 # ============================================================
@@ -2680,6 +3342,54 @@ def import_knowledge(
         "total": knowledge_count(),
         "source": file.filename,
     }
+
+
+class KnowledgeArticleInput(BaseModel):
+    title: str = Field(min_length=3, max_length=200)
+    body: str = Field(min_length=20, max_length=100000)
+    url: str = Field(default="", max_length=1000)
+
+
+@app.post("/api/admin/knowledge/add")
+def add_knowledge_article(
+    payload: KnowledgeArticleInput,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    url = payload.url.strip()
+
+    if url and not url.startswith(("https://", "http://")):
+        raise HTTPException(
+            status_code=400,
+            detail="O link do artigo deve começar com https://",
+        )
+
+    doc_id = str(uuid.uuid4())
+
+    with db() as conn:
+        conn.execute(
+            """
+            INSERT INTO knowledge_docs(
+                id, title, body, url, source_name, created_at
+            )
+            VALUES(?,?,?,?,?,?)
+            """,
+            (
+                doc_id,
+                payload.title.strip(),
+                payload.body.strip(),
+                url,
+                "Central de Soluções (cadastro manual)",
+                utc_now(),
+            ),
+        )
+
+    write_audit(
+        admin["id"],
+        "knowledge_added",
+        detail=payload.title.strip()[:200],
+    )
+
+    return {"ok": True, "id": doc_id, "total": knowledge_count()}
 
 
 # ============================================================
