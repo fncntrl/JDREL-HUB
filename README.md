@@ -45,18 +45,25 @@ Primeira versão funcional (MVP) da plataforma descrita no briefing. O projeto c
 
 No Linux, execute `./run_linux.sh` e acesse o mesmo endereço local.
 
-## Publicação em Railway/Docker (opcional)
+## Publicação em Railway (uso por outras pessoas)
 
-O repositório inclui `Dockerfile` e `Procfile`. Na Railway, configure as variáveis:
+O repositório inclui `Dockerfile` e `Procfile`. O Railway detecta o Dockerfile sozinho.
 
-- `APP_ENV=production`
-- `APP_DATA_DIR=/data`
-- `APP_STORAGE_DIR=/storage`
-- `ADMIN_USERNAME=admin` (ou outro usuário inicial)
-- `ADMIN_PASSWORD` com senha forte
-- `GROQ_API_KEY` e `GEMINI_API_KEY` (ou configure depois pelo painel)
+1. Em railway.app: **New Project → Deploy from GitHub repo** e escolha este repositório.
+2. No serviço, adicione **um Volume** montado em `/data`. O banco (`/data/db`), a chave de criptografia e as gravações (`/data/storage`) ficam nele. Sem volume, tudo se perde a cada deploy.
+3. Em **Variables**, configure:
+   - `APP_ENV=production`
+   - `APP_DATA_DIR=/data/db`
+   - `APP_STORAGE_DIR=/data/storage`
+   - `RAILWAY_RUN_UID=0` (o volume é montado como root; sem isso o app não consegue gravar nele)
+   - `ADMIN_USERNAME=admin` (ou outro usuário inicial)
+   - `ADMIN_PASSWORD` com senha forte
+   - `SETTINGS_ENCRYPTION_KEY` — gere com `python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"` e guarde em local seguro
+   - `GROQ_API_KEY` e `GEMINI_API_KEY` (ou configure depois pelo painel)
+4. Em **Settings → Networking**, clique em **Generate Domain**. O endereço gerado já usa HTTPS, que o navegador exige para captura de tela e microfone.
+5. Acesse o endereço, entre como admin e crie um usuário `tecnico` para cada testador. Cada técnico vê apenas os próprios atendimentos.
 
-Adicione um Volume persistente montado em `/data` e `/storage`. Sem volume persistente, banco, chave de criptografia e gravações podem ser perdidos em uma nova implantação. Configure domínio HTTPS antes de utilizar captura de tela/microfone. Não use o deploy público sem restringir o acesso à equipe.
+O site fica acessível pela internet, protegido apenas pelo login: use senhas fortes. Todas as chamadas à Groq e ao Gemini usam as chaves configuradas pelo administrador. Faça backup periódico de `/data/db/app.db` (por exemplo, com `railway ssh`).
 
 ## Configurar as integrações
 
