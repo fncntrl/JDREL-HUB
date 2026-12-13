@@ -10,7 +10,15 @@ if not exist .env (
 )
 if not exist .venv\Scripts\python.exe (
   py -3 -m venv .venv
+  if exist .venv\.requirements.stamp del .venv\.requirements.stamp
 )
-.venv\Scripts\python.exe -m pip install --upgrade pip
-.venv\Scripts\python.exe -m pip install -r requirements.txt
+rem Instala as dependencias somente quando requirements.txt mudar.
+set NEED_INSTALL=1
+if exist .venv\.requirements.stamp (
+  fc /b requirements.txt .venv\.requirements.stamp >nul 2>&1 && set NEED_INSTALL=0
+)
+if "%NEED_INSTALL%"=="1" (
+  .venv\Scripts\python.exe -m pip install --upgrade pip
+  .venv\Scripts\python.exe -m pip install -r requirements.txt && copy /y requirements.txt .venv\.requirements.stamp >nul
+)
 .venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8000

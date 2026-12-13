@@ -1,6 +1,6 @@
 # JDREL HUB — Suporte IA
 
-Primeira versão funcional (MVP) da plataforma descrita no briefing. O projeto contém frontend, backend, autenticação, banco SQLite, armazenamento local privado, captura de tela/áudio no navegador e integrações reais com Groq e Gemini quando as credenciais forem configuradas.
+Primeira versão funcional (MVP) da plataforma descrita no briefing. O projeto contém frontend, backend, autenticação, banco SQLite, armazenamento local privado, captura de tela/áudio no navegador e integração real com o Google Gemini quando a credencial for configurada.
 
 ## O que já está implementado
 
@@ -8,7 +8,7 @@ Primeira versão funcional (MVP) da plataforma descrita no briefing. O projeto c
 - Painel escuro responsivo inspirado na imagem de referência.
 - Captura nativa de tela/monitor/janela/guia via `getDisplayMedia`.
 - Captura independente do áudio compartilhado (cliente) e do microfone (técnico).
-- Gravação dos áudios em trechos independentes e envio sequencial à Groq para transcrição em português com timestamps por segmento.
+- Transcrição ao vivo em português pelo Gemini Live (`gemini-3.5-transcribe-live`), separada por fonte (cliente e técnico); se o ao vivo falhar, os trechos de áudio salvos são transcritos em lote pelo Gemini.
 - Prévia local das gravações de áudio; vídeo de tela opcional.
 - Amostragem de até 12 quadros da tela por atendimento, salvamento no backend e análise visual pelo Gemini.
 - Análise contextual com separação entre evidência, ação observada, orientação falada e resultado não confirmado.
@@ -19,8 +19,8 @@ Primeira versão funcional (MVP) da plataforma descrita no briefing. O projeto c
 
 ## O que depende de configuração ou ainda não está conectado
 
-1. **Groq:** requer uma chave de API válida para transcrever. Sem a chave, a aplicação ainda salva os trechos de áudio, mas não inventa transcrições.
-2. **Gemini:** requer uma chave de API válida para análise, leitura dos quadros e geração/validação do SGD.
+1. **Gemini:** requer uma chave de API válida para a transcrição (ao vivo e em lote), a análise, a leitura dos quadros e a geração/validação do SGD. Sem a chave, a aplicação ainda salva os trechos de áudio, mas não inventa transcrições.
+2. **Privacidade:** no plano gratuito da API do Gemini, o Google pode usar o conteúdo enviado para melhorar os produtos. Com dados reais de clientes, use o plano pago.
 3. **Central de Soluções:** o endereço está cadastrado como referência, mas esta versão não faz scraping nem afirma possuir acesso à base oficial. A busca funciona sobre documentos reais que um administrador importar (por exemplo, exportação autorizada em JSON/TXT/Markdown). A ligação direta requer uma API, exportação ou mecanismo de sincronização autorizado pela empresa responsável pelo portal.
 4. **Monitoramento visual:** o navegador apresenta o seletor nativo; o código não consegue escolher o monitor automaticamente. O áudio do sistema depende do navegador, sistema operacional e tipo de compartilhamento. O técnico pode prosseguir mesmo sem essa faixa de áudio.
 5. **Vídeo:** a gravação de tela é opcional e desligada por padrão para evitar consumo excessivo de disco. A análise visual desta versão usa quadros amostrados (máximo de 12), não análise contínua de todos os frames.
@@ -31,7 +31,7 @@ Primeira versão funcional (MVP) da plataforma descrita no briefing. O projeto c
 - Python 3.10 ou superior (recomendado 3.11+).
 - Navegador atualizado baseado em Chromium (Chrome ou Edge recomendado).
 - HTTPS para uso fora de `localhost`, pois o navegador exige contexto seguro para captura de tela e microfone.
-- Acesso de rede aos serviços da Groq e Google Gemini.
+- Acesso de rede ao Google Gemini (HTTPS e WebSocket).
 
 ## Instalação no Windows
 
@@ -45,28 +45,34 @@ Primeira versão funcional (MVP) da plataforma descrita no briefing. O projeto c
 
 No Linux, execute `./run_linux.sh` e acesse o mesmo endereço local.
 
-## Publicação em Railway/Docker (opcional)
+## Publicação em Railway (uso por outras pessoas)
 
-O repositório inclui `Dockerfile` e `Procfile`. Na Railway, configure as variáveis:
+O repositório inclui `Dockerfile` e `Procfile`. O Railway detecta o Dockerfile sozinho.
 
-- `APP_ENV=production`
-- `APP_DATA_DIR=/data`
-- `APP_STORAGE_DIR=/storage`
-- `ADMIN_USERNAME=admin` (ou outro usuário inicial)
-- `ADMIN_PASSWORD` com senha forte
-- `GROQ_API_KEY` e `GEMINI_API_KEY` (ou configure depois pelo painel)
+1. Em railway.app: **New Project → Deploy from GitHub repo** e escolha este repositório.
+2. No serviço, adicione **um Volume** montado em `/data`. O banco (`/data/db`), a chave de criptografia e as gravações (`/data/storage`) ficam nele. Sem volume, tudo se perde a cada deploy.
+3. Em **Variables**, configure:
+   - `APP_ENV=production`
+   - `APP_DATA_DIR=/data/db`
+   - `APP_STORAGE_DIR=/data/storage`
+   - `RAILWAY_RUN_UID=0` (o volume é montado como root; sem isso o app não consegue gravar nele)
+   - `ADMIN_USERNAME=admin` (ou outro usuário inicial)
+   - `ADMIN_PASSWORD` com senha forte
+   - `SETTINGS_ENCRYPTION_KEY` — gere com `python -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())"` e guarde em local seguro
+   - `GEMINI_API_KEY` (ou configure depois pelo painel)
+4. Em **Settings → Networking**, clique em **Generate Domain**. O endereço gerado já usa HTTPS, que o navegador exige para captura de tela e microfone.
+5. Acesse o endereço, entre como admin e crie um usuário `tecnico` para cada testador. Cada técnico vê apenas os próprios atendimentos.
 
-Adicione um Volume persistente montado em `/data` e `/storage`. Sem volume persistente, banco, chave de criptografia e gravações podem ser perdidos em uma nova implantação. Configure domínio HTTPS antes de utilizar captura de tela/microfone. Não use o deploy público sem restringir o acesso à equipe.
+O site fica acessível pela internet, protegido apenas pelo login: use senhas fortes. Todas as chamadas ao Gemini usam a chave configurada pelo administrador. Faça backup periódico de `/data/db/app.db` (por exemplo, com `railway ssh`).
 
 ## Configurar as integrações
 
 Entre como administrador e abra **Chaves API & Conta**.
 
-- Cole a chave da Groq e mantenha `whisper-large-v3-turbo` como modelo inicial de transcrição.
-- Cole a chave do Google Gemini. O modelo padrão é `gemini-3.8-flash`.
+- Cole a chave do Google Gemini (crie em aistudio.google.com/apikey) e clique em **Testar**. O modelo padrão de análise é `gemini-3.8-flash`; a transcrição ao vivo usa `gemini-3.5-transcribe-live` (variável opcional `GEMINI_LIVE_MODEL`).
 - Salve. Os campos de chave ficam vazios depois de salvar porque o backend nunca devolve o segredo ao frontend.
 
-Também é possível configurar `GROQ_API_KEY` e `GEMINI_API_KEY` no `.env`. Variáveis de ambiente têm prioridade sobre os valores salvos na tela administrativa.
+Também é possível configurar `GEMINI_API_KEY` no `.env`. Variáveis de ambiente têm prioridade sobre os valores salvos na tela administrativa.
 
 ## Importar procedimentos reais
 
@@ -93,7 +99,7 @@ Para Markdown, utilize títulos `#`, `##` ou `###` para separar artigos. Os arti
 1. Clique em **Iniciar atendimento**.
 2. Na janela nativa do navegador, escolha monitor, janela ou guia e marque o compartilhamento de áudio quando disponível.
 3. Conceda acesso ao microfone.
-4. O sistema cria gravações separadas: áudio do sistema para o cliente e microfone para o técnico. Trechos de cerca de 25 segundos são enviados à Groq para transcrição quando a chave estiver configurada.
+4. O sistema cria gravações separadas: áudio do sistema para o cliente e microfone para o técnico. As falas aparecem na transcrição ao vivo enquanto são ditas; o áudio também é salvo em trechos de 10 segundos como reserva.
 5. Encerre o atendimento. Os últimos trechos são enviados, os quadros capturados são salvos e os arquivos de tela opcionais são armazenados.
 6. Inclua notas complementares confirmadas e clique em **Analisar atendimento**.
 7. Confira a análise e os artigos realmente encontrados na base importada.
@@ -130,8 +136,9 @@ Este pacote é uma base de desenvolvimento, não uma autorização para gravar c
 
 ## Referências técnicas consultadas (11/12/2026)
 
-- Groq Speech-to-Text: https://console.groq.com/docs/speech-to-text
-- Groq API Reference: https://console.groq.com/docs/api-reference
+- Gemini Live (transcrição ao vivo): https://ai.google.dev/gemini-api/docs/live-api/live-transcribe
+- Gemini Ephemeral tokens: https://ai.google.dev/gemini-api/docs/live-api/ephemeral-tokens
+- Gemini Audio understanding: https://ai.google.dev/gemini-api/docs/audio
 - Gemini GenerateContent e conteúdo multimodal: https://ai.google.dev/api/generate-content
 - Gemini Video Understanding: https://ai.google.dev/gemini-api/docs/video-understanding
 - Ciclo de vida/modelos Gemini: https://ai.google.dev/gemini-api/docs/models
@@ -155,7 +162,7 @@ Este pacote é uma base de desenvolvimento, não uma autorização para gravar c
 - `static/index.html`: estrutura das telas e textos da interface.
 - `static/styles.css`: cores, tamanhos, espaçamentos, responsividade e aparência dos controles.
 - `static/app.js`: interações do navegador, captura de tela/áudio, players, chamadas à API e atualização da transcrição.
-- `app.py`: backend Python, autenticação, endpoints, banco de dados e integrações Groq/Gemini.
+- `app.py`: backend Python, autenticação, endpoints, banco de dados e integração com o Gemini.
 - `.env`: configurações e segredos locais (não compartilhe nem envie ao Git).
 
 O VS Code pode editar todos esses arquivos diretamente. Depois de salvar alterações em `static/`, atualize o navegador com `Ctrl+F5`. Alterações no backend com `--reload` reiniciam o servidor automaticamente. Não edite os arquivos dentro de `.venv`, `data` ou `storage`.

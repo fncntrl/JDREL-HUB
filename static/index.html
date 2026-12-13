@@ -3,24 +3,26 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0b0f15" />
+  <meta name="theme-color" content="#161A2B" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/img/favicon-32.png" />
+  <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png" />
   <title>JDREL HUB · Suporte IA</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div id="loginView" class="login-shell hidden">
     <div class="login-art">
       <div class="login-orbit orbit-one"></div><div class="login-orbit orbit-two"></div>
-      <div class="login-brand"><span class="brand-mark">JD</span><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
-      <div class="login-message"><span class="eyebrow">ASSISTENTE DE SUPORTE TÉCNICO</span><h1>Atendimentos mais inteligentes.<br><em>Registros mais completos.</em></h1><p>Capture, compreenda e documente atendimentos em um único lugar.</p></div>
-      <div class="login-foot">Plataforma interna · Ambiente seguro</div>
+      <div class="login-brand"><img class="brand-logo" src="/static/img/jdrel-logo.png" alt="JDREL" width="32" height="32" /><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
+      <div class="login-message"><span class="eyebrow">ASSISTENTE DE SUPORTE TÉCNICO</span><h1>Atendimentos mais inteligentes.<br><em>Registros mais completos.</em></h1><p>Capture, compreenda e documente atendimentos em um único lugar.</p><p class="login-slogan">#Juntos desenvolvemos o amanhã</p></div>
+      <div class="login-foot">Plataforma interna JDREL · Ambiente seguro</div>
     </div>
     <div class="login-form-side">
       <form id="loginForm" class="login-card">
-        <div class="mobile-brand"><span class="brand-mark">JD</span><b>JDREL HUB</b></div>
+        <div class="mobile-brand"><img class="brand-logo" src="/static/img/jdrel-logo.png" alt="JDREL" width="32" height="32" /><b>JDREL HUB</b></div>
         <span class="eyebrow">BEM-VINDO DE VOLTA</span>
         <h2>Acessar plataforma</h2>
         <p class="muted">Entre com seu usuário e senha corporativos.</p>
@@ -34,82 +36,211 @@
   </div>
 
   <div id="appView" class="app-shell hidden">
-    <aside class="sidebar">
-      <div class="sidebar-brand"><span class="brand-mark">JD</span><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand"><img class="brand-logo" src="/static/img/jdrel-logo.png" alt="JDREL" width="32" height="32" /><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
       <div class="nav-label">ATENDIMENTO</div>
       <button class="nav-item" disabled aria-label="Chat IA ainda não disponível"><span class="nav-icon">▤</span> Chat IA</button>
       <button class="nav-item" data-view="knowledge"><span class="nav-icon">▣</span> Base de Procedimentos <span class="nav-count" id="knowledgeCount">0</span></button>
       <button class="nav-item active" data-view="support"><span class="nav-icon orange">◉</span> Suporte IA Web</button>
       <button class="nav-item" data-view="macros"><span class="nav-icon">ϟ</span> Macros da Equipe</button>
-      <div class="nav-label nav-spaced">GESTÃO & CONTA</div>
-      <button class="nav-item admin-only" data-view="settings"><span class="nav-icon">⚙</span> Chaves API & Conta</button>
+      <div class="nav-label nav-spaced">CONTA</div>
       <button class="nav-item" data-view="history"><span class="nav-icon">◷</span> Histórico</button>
       <button class="nav-item" data-view="guide"><span class="nav-icon">ⓘ</span> Manual & Guia</button>
+      <div class="nav-label nav-spaced admin-only">ADMINISTRAÇÃO</div>
+      <button class="nav-item admin-only" data-view="admin"><span class="nav-icon">⚙</span> Painel do Administrador <span class="nav-count nav-online" id="navOnlineCount" title="Usuários online agora">0</span></button>
       <div class="sidebar-user"><div class="user-avatar" id="userAvatar">US</div><div class="user-details"><b id="sidebarUser">Usuário</b><small id="sidebarRole">TÉCNICO</small></div><button id="logoutBtn" class="logout-btn" title="Sair">↪</button></div>
     </aside>
 
     <main class="main-area">
-      <header class="topbar"><div><h1 id="pageTitle">Suporte IA Web</h1><p id="pageSubtitle">Capture tela/áudio, gere registros padronizados SGD e acompanhe seu histórico</p></div><div class="topbar-right"><span id="groqBadge" class="service-badge"><i></i> GROQ · não configurada</span><span id="geminiBadge" class="service-badge"><i></i> GEMINI · não configurado</span><span class="domain-chip">⌁ jdrel-hub · ambiente interno</span><button class="mobile-menu" id="mobileMenuBtn">☰</button></div></header>
+      <header class="topbar"><div><h1 id="pageTitle">Suporte IA Web</h1><p id="pageSubtitle">Capture tela/áudio, gere registros padronizados SGD e acompanhe seu histórico</p></div><div class="topbar-right"><span id="geminiBadge" class="service-badge"><i></i> GEMINI · não configurado</span><span class="domain-chip">⌁ jdrel-hub · ambiente interno</span><button class="mobile-menu" id="mobileMenuBtn">☰</button></div></header>
 
       <section id="supportView" class="view-section">
         <div class="workspace-grid">
           <section class="panel capture-panel">
             <div class="panel-heading"><div><span class="section-kicker">01 · CAPTURA E ANÁLISE</span><h2>Atendimento em andamento</h2><p>Compartilhe sua tela e registre as duas fontes de áudio.</p></div><span id="captureState" class="state-pill state-idle"><i></i> Não iniciado</span></div>
             <div class="capture-actions"><button id="startBtn" class="btn btn-primary"><span class="btn-symbol">▶</span> INICIAR ATENDIMENTO</button><button id="stopBtn" class="btn btn-danger" disabled><span>■</span> Encerrar</button></div>
-            <div class="capture-meta"><div class="meta-item"><span>Tempo de atendimento</span><b id="timer">00:00:00</b></div><div class="meta-item"><span>Quadros capturados</span><b id="frameCount">0</b></div><label class="save-video-check"><input type="checkbox" id="saveScreenVideo" /> Salvar vídeo da tela</label></div>
+            <div class="capture-meta"><div class="meta-item"><span>Tempo de atendimento</span><b id="timer">00:00:00</b></div><div class="meta-item"><span>Quadros capturados</span><b id="frameCount">0</b></div><div class="video-options">
+                <label class="save-video-check"><input type="checkbox" id="saveScreenVideo" checked /> Salvar vídeo da tela</label>
+                <div class="video-quality">
+                  <label for="screenVideoQuality">Qualidade</label>
+                  <select id="screenVideoQuality">
+                    <option value="economy">Econômica (10 fps)</option>
+                    <option value="high" selected>Alta · 30 fps (recomendada)</option>
+                    <option value="max">Fluida (60 fps)</option>
+                  </select>
+                </div>
+                <small id="screenVideoEstimate" class="video-estimate"></small>
+              </div></div>
             <div class="status-grid">
               <div class="status-card"><span class="status-icon">▣</span><div><small>GoTo / Sistema</small><b id="systemStatus" class="status-off">INATIVO</b></div><span id="systemDot" class="status-dot"></span></div>
               <div class="status-card"><span class="status-icon">♬</span><div><small>Microfone</small><b id="micStatus" class="status-off">INATIVO</b></div><span id="micDot" class="status-dot"></span></div>
               <div class="status-card"><span class="status-icon">▧</span><div><small>Captura de tela</small><b id="screenStatus" class="status-off">INATIVA</b></div><span id="screenDot" class="status-dot"></span></div>
               <div class="status-card"><span class="status-icon">◉</span><div><small>Gravação</small><b id="recordStatus" class="status-off">PARADA</b></div><span id="recordDot" class="status-dot"></span></div>
             </div>
-            <div class="screen-preview-wrap"><div class="subheading"><b>Pré-visualização da tela</b><span id="screenSourceLabel">Aguardando compartilhamento</span></div><div class="screen-preview" id="screenPreview"><div class="preview-placeholder"><div class="preview-icon">▧</div><b>Nenhuma tela compartilhada</b><span>Clique em “Iniciar atendimento” para selecionar monitor, janela ou guia.</span></div><video id="screenVideo" autoplay muted playsinline class="hidden"></video></div><div class="capture-hint">ⓘ O navegador abrirá a janela nativa de compartilhamento. Marque “compartilhar áudio” quando essa opção estiver disponível.</div></div>
+            <div class="screen-preview-wrap"><div class="subheading"><b>Pré-visualização da tela</b><span id="screenSourceLabel">Aguardando compartilhamento</span></div><div class="screen-preview" id="screenPreview"><div class="preview-placeholder"><div class="preview-icon">▧</div><b>Nenhuma tela compartilhada</b><span>Clique em “Iniciar atendimento” para selecionar monitor, janela ou guia.</span></div><video id="screenVideo" autoplay muted playsinline class="hidden"></video>
+              <div id="screenRecThumb" class="rec-thumb hidden">
+                <button type="button" class="rec-thumb-media" id="screenRecOpen" aria-label="Assistir gravação da tela">
+                  <video id="screenRecVideo" muted playsinline preload="metadata"></video>
+                  <span class="rec-thumb-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg></span>
+                  <span class="rec-thumb-duration" id="screenRecDuration">00:00</span>
+                </button>
+                <div class="rec-thumb-info">
+                  <small>GRAVAÇÃO DA TELA</small>
+                  <b>Atendimento gravado</b>
+                  <span id="screenRecMeta">—</span>
+                  <span id="screenRecStatus" class="rec-thumb-status"></span>
+                  <div class="rec-thumb-actions">
+                    <button type="button" class="rec-btn rec-btn-primary" id="screenRecWatch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>Assistir</button>
+                    <a class="rec-btn" id="screenRecDownload" download><svg viewBox="0 0 24 24" aria-hidden="true" class="stroke"><path d="M12 4v10m0 0l-4-4m4 4l4-4M5 19h14"/></svg>Baixar</a>
+                  </div>
+                </div>
+              </div></div><div class="capture-hint">ⓘ O navegador abrirá a janela nativa de compartilhamento. Marque “compartilhar áudio” quando essa opção estiver disponível.</div></div>
             <div class="audio-sources">
-              <div class="audio-source source-client"><div class="audio-label"><span class="audio-indicator">♫</span><div><b>ÁUDIO DO CLIENTE (SISTEMA)</b><small id="clientAudioInfo">Aguardando fonte de áudio do compartilhamento</small></div><span id="clientAudioPill" class="mini-pill muted-pill">INATIVO</span></div><audio id="clientAudioPreview" controls class="hidden"></audio></div>
-              <div class="audio-source source-tech"><div class="audio-label"><span class="audio-indicator">♩</span><div><b>ÁUDIO DO TÉCNICO (MICROFONE)</b><small id="techAudioInfo">Aguardando permissão do microfone</small></div><span id="techAudioPill" class="mini-pill muted-pill">INATIVO</span></div><audio id="techAudioPreview" controls class="hidden"></audio></div>
+              <div class="audio-source source-client" id="clientAudioCard">
+                <div class="audio-label"><span class="audio-indicator" aria-hidden="true">♫</span><div><b>ÁUDIO DO CLIENTE (SISTEMA)</b><small id="clientAudioInfo">Aguardando fonte de áudio do compartilhamento</small></div><span id="clientAudioPill" class="mini-pill muted-pill">INATIVO</span></div>
+                <div class="ap" data-state="idle">
+                  <button type="button" class="ap-play" aria-label="Reproduzir áudio do cliente" disabled><svg class="ap-icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg><svg class="ap-icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg><span class="ap-rec-dot" aria-hidden="true"></span></button>
+                  <div class="ap-wave" role="slider" tabindex="-1" aria-label="Posição da reprodução — áudio do cliente" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><canvas></canvas><span class="ap-empty">Sem gravação</span></div>
+                  <span class="ap-time">00:00</span>
+                  <a class="ap-download hidden" download title="Baixar gravação completa" aria-label="Baixar gravação — áudio do cliente"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0l-4-4m4 4l4-4M5 19h14"/></svg></a>
+                </div>
+                <audio id="clientAudioPreview" preload="metadata"></audio>
+              </div>
+              <div class="audio-source source-tech" id="techAudioCard">
+                <div class="audio-label"><span class="audio-indicator" aria-hidden="true">♩</span><div><b>ÁUDIO DO TÉCNICO (MICROFONE)</b><small id="techAudioInfo">Aguardando permissão do microfone</small></div><span id="techAudioPill" class="mini-pill muted-pill">INATIVO</span></div>
+                <div class="ap" data-state="idle">
+                  <button type="button" class="ap-play" aria-label="Reproduzir áudio do técnico" disabled><svg class="ap-icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg><svg class="ap-icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg><span class="ap-rec-dot" aria-hidden="true"></span></button>
+                  <div class="ap-wave" role="slider" tabindex="-1" aria-label="Posição da reprodução — áudio do técnico" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><canvas></canvas><span class="ap-empty">Sem gravação</span></div>
+                  <span class="ap-time">00:00</span>
+                  <a class="ap-download hidden" download title="Baixar gravação completa" aria-label="Baixar gravação — áudio do técnico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0l-4-4m4 4l4-4M5 19h14"/></svg></a>
+                </div>
+                <audio id="techAudioPreview" preload="metadata"></audio>
+              </div>
             </div>
             <div class="transcription-block"><div class="subheading"><b>Transcrição / Notas do Atendimento</b><span id="transcriptionStatus">Aguardando início</span></div><div id="transcriptList" class="transcript-list"><div class="empty-state"><span>✎</span><b>A transcrição aparecerá aqui</b><small>As falas do cliente e do técnico serão identificadas pela origem do áudio.</small></div></div><label class="notes-label" for="technicianNotes">Notas complementares do técnico <small>(opcional — para fatos que não ficaram audíveis ou visíveis)</small></label><textarea id="technicianNotes" class="notes-area" rows="3" placeholder="Informe observações confirmadas, testes realizados ou resultado que não tenha sido capturado..."></textarea></div>
           </section>
 
           <section class="panel ai-panel">
             <div class="panel-heading"><div><span class="section-kicker">02 · INTELIGÊNCIA ARTIFICIAL</span><h2>Análise e registro SGD</h2><p>Consolidação de contexto, evidências e procedimentos.</p></div><span id="aiState" class="state-pill state-idle"><i></i> Aguardando dados</span></div>
-            <div class="ai-step"><div class="step-number">1</div><div class="step-copy"><b>Análise contextual do atendimento</b><small>Groq organiza a transcrição; Gemini cruza o relato com os quadros da tela.</small></div><button id="analyzeBtn" class="btn btn-secondary" disabled>Analisar atendimento</button></div>
+            <div class="ai-step"><div class="step-number">1</div><div class="step-copy"><b>Análise contextual do atendimento</b><small>Executada automaticamente ao encerrar: o Gemini cruza a transcrição com a tela e busca o artigo correspondente na Central de Soluções.</small></div><button id="analyzeBtn" class="btn btn-secondary" disabled>Reanalisar</button></div>
             <div id="analysisResult" class="analysis-result"><div class="empty-state compact"><span>✧</span><b>A análise será exibida aqui</b><small>Finalize ou inicie a captura e reúna evidências para analisar.</small></div></div>
-            <div class="knowledge-section"><div class="subheading"><div><b>PROCEDIMENTOS RELACIONADOS — CENTRAL DE SOLUÇÕES</b><small id="knowledgeSourceText">Base local ainda não sincronizada</small></div><span class="source-count" id="articleCount">0 encontrados</span></div><div id="articleList" class="article-list"><div class="knowledge-empty">Os artigos encontrados serão exibidos aqui. Nenhum procedimento será inventado.</div></div></div>
-            <div class="sgd-section"><div class="sgd-header"><div><span class="section-kicker">03 · DOCUMENTAÇÃO</span><h3>Registro SGD (Procedimento Realizado)</h3></div><span id="sgdState" class="state-pill state-idle"><i></i> Não gerado</span></div><button id="generateBtn" class="btn btn-primary btn-generate" disabled>✦ GERAR REGISTRO SGD</button><textarea id="sgdOutput" class="sgd-output" placeholder="O procedimento de resolução pronto para colar no SGD aparecerá aqui (sem repetir a dúvida)..."></textarea><div class="sgd-actions"><button id="copyBtn" class="btn btn-secondary" disabled>Copiar</button><button id="shortBtn" class="btn btn-quiet" disabled>Mais curto</button><button id="didacticBtn" class="btn btn-quiet" disabled>Mais didático</button><button id="validateBtn" class="btn btn-quiet" disabled>Validar Central</button><button id="versionsBtn" class="btn btn-quiet" disabled>Versões</button></div><div id="versionsPanel" class="versions-panel hidden"></div><div id="validationResult" class="validation-result hidden"></div></div>
+            <div class="sgd-section"><div class="sgd-header"><div><span class="section-kicker">03 · DOCUMENTAÇÃO</span><h3>Registro SGD (Procedimento Realizado)</h3></div><span id="sgdState" class="state-pill state-idle"><i></i> Não gerado</span></div><button id="generateBtn" class="btn btn-primary btn-generate" disabled>✦ GERAR REGISTRO SGD</button><div id="sgdSummary" class="sgd-summary hidden"><div class="sgd-topic"><span id="sgdModule" class="module-tag">Geral</span><b id="sgdTopicTitle"></b></div><div class="sgd-fields"><div class="sgd-field-head"><label for="sgdSubject">Assunto (Módulo - Dúvida resumida)</label><button type="button" class="btn btn-quiet btn-mini" id="copySubjectBtn">Copiar Assunto</button></div><input id="sgdSubject" class="sgd-input" maxlength="200" autocomplete="off"/><div class="sgd-field-head"><label for="sgdQuestion">Interpretação da Dúvida do Cliente (p/ colar no SGD)</label><button type="button" class="btn btn-quiet btn-mini" id="copyQuestionBtn">Copiar Dúvida</button></div><textarea id="sgdQuestion" class="sgd-input" rows="3" maxlength="2000"></textarea></div></div><label for="sgdOutput" class="sgd-output-label">Registro SGD (Procedimento Realizado)</label><textarea id="sgdOutput" class="sgd-output" placeholder="O procedimento de resolução pronto para colar no SGD aparecerá aqui (sem repetir a dúvida)..."></textarea><div class="sgd-actions"><button id="copyBtn" class="btn btn-secondary" disabled>Copiar</button><button id="shortBtn" class="btn btn-quiet" disabled>Mais curto</button><button id="didacticBtn" class="btn btn-quiet" disabled>Mais didático</button><button id="validateBtn" class="btn btn-quiet" disabled>Validar Central</button><button id="versionsBtn" class="btn btn-quiet" disabled>Versões</button></div><div id="versionsPanel" class="versions-panel hidden"></div><div id="validationResult" class="validation-result hidden"></div></div>
           </section>
         </div>
         <div class="bottom-note"><span>●</span> Revise o conteúdo gerado antes de inserir no SGD oficial. A IA sinaliza dados não confirmados em vez de presumir procedimentos ou resultados.</div>
       </section>
 
       <section id="historyView" class="view-section hidden">
-        <div class="page-card"><div class="page-card-head"><div><span class="section-kicker">REGISTROS SALVOS</span><h2>Histórico de atendimentos</h2><p>Atendimentos vinculados ao seu usuário.</p></div><button class="btn btn-secondary" id="refreshHistory">↻ Atualizar</button></div><div id="historyTable" class="history-table"><div class="loading-line">Carregando histórico…</div></div></div>
+        <div class="page-card"><div class="page-card-head"><div><span class="section-kicker">REGISTROS SALVOS</span><h2>Histórico de atendimentos</h2><p>Atendimentos vinculados ao seu usuário (administradores veem os de toda a equipe). Excluir um registro apaga também as gravações, a transcrição e o SGD dele.</p></div><button class="btn btn-secondary" id="refreshHistory">↻ Atualizar</button></div><div id="historyBulkBar" class="history-bulk hidden"><span id="historySelectedCount" class="muted">Nenhum selecionado</span><span class="history-bulk-actions"><button type="button" class="btn btn-quiet btn-danger-quiet" id="historyDeleteSelected" disabled>Excluir selecionados</button><button type="button" class="btn btn-danger" id="historyDeleteAll">Excluir todos</button></span></div><div id="historyTable" class="history-table"><div class="loading-line">Carregando histórico…</div></div></div>
       </section>
 
-      <section id="settingsView" class="view-section hidden">
-        <div class="page-card settings-card"><div class="page-card-head"><div><span class="section-kicker">ADMINISTRAÇÃO</span><h2>Integrações e configurações</h2><p>As chaves são armazenadas criptografadas no backend e nunca são devolvidas ao navegador.</p></div><span class="admin-tag">ADMIN</span></div>
-          <form id="settingsForm" class="settings-grid">
-            <label>Groq API Key <input id="groqKey" type="password" placeholder="Cole a chave para cadastrar ou substituir" autocomplete="new-password"/><small id="groqConfigured" class="field-help">Não configurada</small></label>
-            <label>Modelo de transcrição <input id="groqModel" value="whisper-large-v3-turbo"/><small class="field-help">Modelo atual da API Groq.</small></label>
-            <label>Google Gemini API Key <input id="geminiKey" type="password" placeholder="Cole a chave para cadastrar ou substituir" autocomplete="new-password"/><small id="geminiConfigured" class="field-help">Não configurada</small></label>
-            <label>Modelo Gemini <input id="geminiModel" value="gemini-3.8-flash"/><small class="field-help">Modelo multimodal para análise e geração.</small></label>
-            <label class="span-two">Endereço da Central de Soluções <input id="centralUrl" type="url" placeholder="https://..."/><small class="field-help">Endereço de referência. A consulta oficial exige API ou sincronização autorizada.</small></label>
-            <div class="settings-submit span-two"><button class="btn btn-primary" type="submit">Salvar configurações</button><span id="settingsMessage" class="muted"></span></div>
-          </form>
-          <div class="settings-divider"></div>
-          <div class="page-card-head compact-head"><div><h3>Base de procedimentos</h3><p>Importe artigos exportados ou autorizados da Central em TXT, Markdown ou JSON. A busca é feita somente nesses conteúdos importados.</p></div><span class="source-count" id="settingsKnowledgeCount">0 artigos</span></div>
-          <form id="knowledgeForm" class="import-row"><input id="knowledgeFile" type="file" accept=".txt,.md,.json" required/><button class="btn btn-secondary" type="submit">Importar base</button><span id="importMessage" class="muted"></span></form>
-          <div class="settings-divider"></div>
-          <div class="page-card-head compact-head"><div><h3>Usuários da plataforma</h3><p>Crie acessos para a equipe de suporte.</p></div></div>
-          <form id="userForm" class="user-create-row"><input id="newUsername" placeholder="Novo usuário" required/><input id="newPassword" type="password" minlength="10" placeholder="Senha (mín. 10 caracteres)" required/><select id="newRole"><option value="tecnico">Técnico</option><option value="admin">Administrador</option></select><button class="btn btn-secondary" type="submit">Criar usuário</button></form><div id="usersList" class="users-list"></div>
-          <div class="security-callout"><b>Segurança e produção</b><p>Este MVP armazena dados no disco local. Antes de uso com clientes reais, publique somente em HTTPS, restrinja o acesso, defina retenção dos arquivos, revise a política LGPD e configure backup/armazenamento privado. Não salve credenciais em variáveis expostas ao frontend.</p></div>
+      <section id="adminView" class="view-section hidden">
+        <div class="admin-stats">
+          <div class="admin-stat"><small>Usuários cadastrados</small><b id="statUsers">0</b><span id="statUsersDetail">—</span></div>
+          <div class="admin-stat stat-online"><small>Online agora</small><b id="statOnline">0</b><span>com o site aberto</span></div>
+          <div class="admin-stat"><small>Técnicos</small><b id="statTechs">0</b><span id="statAdmins">0 administradores</span></div>
+          <div class="admin-stat"><small>Filas de atendimento</small><b id="statQueues">0</b><span>cadastradas</span></div>
+        </div>
+
+        <div class="page-card admin-card">
+          <div class="admin-tabs" role="tablist">
+            <button type="button" class="admin-tab active" data-admin-tab="users" role="tab">Usuários</button>
+            <button type="button" class="admin-tab" data-admin-tab="queues" role="tab">Filas</button>
+            <button type="button" class="admin-tab" data-admin-tab="profiles" role="tab">Perfis</button>
+            <button type="button" class="admin-tab" data-admin-tab="integrations" role="tab">Integrações</button>
+            <button type="button" class="admin-tab" data-admin-tab="knowledge" role="tab">Base de procedimentos</button>
+            <span class="admin-tag">SOMENTE ADMIN</span>
+          </div>
+
+          <div class="admin-pane" data-admin-pane="users">
+            <div class="page-card-head compact-head"><div><h3>Usuários da plataforma</h3><p>Todos os usuários cadastrados, se estão com o site aberto agora, perfil e filas. A lista se atualiza sozinha a cada 15 segundos.</p></div><button type="button" class="btn btn-primary" id="newUserToggle">+ Novo usuário</button></div>
+            <form id="userForm" class="new-user-form hidden">
+              <div class="settings-grid">
+                <label>Usuário (login) <input id="newUsername" maxlength="80" pattern="[\w.@\-]{2,80}" title="2 a 80 caracteres, sem espaços" placeholder="ex.: joao.silva" autocomplete="off" required/></label>
+                <label>Nome completo <input id="newFullName" maxlength="120" placeholder="ex.: João da Silva" autocomplete="off"/></label>
+                <label>Senha inicial <input id="newPassword" type="password" minlength="10" placeholder="Mín. 10 caracteres" autocomplete="new-password" required/></label>
+                <div class="field-block"><span class="field-title">Perfil</span><div class="profile-row"><select id="newProfile"></select><button type="button" class="btn btn-quiet btn-mini" data-toggle-create="newProfileCreate">+ Novo perfil</button></div><div class="inline-create hidden" id="newProfileCreate" data-create="profile" data-target="newProfile"><input maxlength="40" placeholder="Nome do perfil (ex.: Supervisor)" autocomplete="off"/><select data-access><option value="tecnico">Acesso de técnico</option><option value="admin">Acesso de administrador</option></select><button type="button" class="btn btn-secondary btn-mini" data-inline-create>Criar perfil</button><button type="button" class="btn btn-quiet btn-mini" data-toggle-create="newProfileCreate">Cancelar</button></div></div>
+                <div class="span-two field-block"><span class="field-title">Filas que participa <small class="field-help">marque uma ou mais; crie uma fila nova aqui mesmo se precisar</small></span><div id="newQueues" class="queue-checks"></div><div class="inline-create" data-create="queue" data-target="newQueues"><input maxlength="60" placeholder="Nova fila (ex.: Folha, Fiscal, Contábil)" autocomplete="off"/><button type="button" class="btn btn-secondary btn-mini" data-inline-create>+ Criar fila</button></div></div>
+              </div>
+              <div class="settings-submit"><button class="btn btn-primary" type="submit">Criar usuário</button><button class="btn btn-quiet" type="button" id="newUserCancel">Cancelar</button><span id="userFormMessage" class="muted"></span></div>
+            </form>
+            <div class="users-toolbar">
+              <input id="userSearch" type="search" placeholder="Buscar por nome ou usuário" autocomplete="off"/>
+              <div class="filter-chips" id="userFilter">
+                <button type="button" class="filter-chip active" data-filter="all">Todos</button>
+                <button type="button" class="filter-chip" data-filter="online">Online</button>
+                <button type="button" class="filter-chip" data-filter="offline">Offline</button>
+                <button type="button" class="filter-chip" data-filter="tecnico">Técnicos</button>
+                <button type="button" class="filter-chip" data-filter="admin">Administradores</button>
+                <button type="button" class="filter-chip" data-filter="inactive">Desativados</button>
+              </div>
+              <select id="userQueueFilter" class="plain-select" aria-label="Filtrar por fila"><option value="">Todas as filas</option></select>
+              <span id="usersUpdated" class="muted users-updated"></span>
+            </div>
+            <div class="users-table-wrap"><table class="users-table">
+              <thead><tr><th>Status</th><th>Usuário</th><th>Perfil</th><th>Filas</th><th class="num">Atendimentos</th><th>Cadastrado em</th><th></th></tr></thead>
+              <tbody id="usersTableBody"><tr><td colspan="7" class="loading-line">Carregando usuários…</td></tr></tbody>
+            </table></div>
+          </div>
+
+          <div class="admin-pane hidden" data-admin-pane="queues">
+            <div class="page-card-head compact-head"><div><h3>Filas de atendimento</h3><p>Cadastre as filas da equipe (ex.: Folha, Fiscal, Contábil). Depois, marque em cada usuário as filas de que ele participa.</p></div></div>
+            <form id="queueForm" class="import-row"><input id="queueName" maxlength="60" placeholder="Nome da nova fila" autocomplete="off" required/><button class="btn btn-primary" type="submit">Criar fila</button><span id="queueMessage" class="muted"></span></form>
+            <div id="queuesList" class="queues-list"></div>
+          </div>
+
+          <div class="admin-pane hidden" data-admin-pane="profiles">
+            <div class="page-card-head compact-head"><div><h3>Perfis de usuário</h3><p>Crie perfis com o nome que a equipe usa (ex.: Supervisor, Estagiário, Analista N2). Cada perfil tem um nível de acesso: <b>técnico</b> usa o Suporte IA Web e o Histórico; <b>administrador</b> também acessa este painel. Técnico e Administrador são os perfis padrão.</p></div></div>
+            <form id="profileForm" class="import-row"><input id="profileName" maxlength="40" placeholder="Nome do novo perfil" autocomplete="off" required/><select id="profileAccess" class="plain-select"><option value="tecnico">Acesso de técnico</option><option value="admin">Acesso de administrador</option></select><button class="btn btn-primary" type="submit">Criar perfil</button><span id="profileMessage" class="muted"></span></form>
+            <div id="profilesList" class="queues-list"></div>
+          </div>
+
+          <div class="admin-pane hidden" data-admin-pane="integrations">
+            <div class="page-card-head compact-head"><div><h3>Integrações e configurações</h3><p>As chaves são armazenadas criptografadas no backend e nunca são devolvidas ao navegador.</p></div></div>
+            <form id="settingsForm" class="settings-grid">
+              <label>Google Gemini API Key <small class="field-help">Transcrição, análise e geração do SGD. Crie em aistudio.google.com/apikey.</small><span class="key-row"><input id="geminiKey" type="password" placeholder="Cole a chave para cadastrar ou substituir" autocomplete="new-password"/><button type="button" class="btn btn-quiet" id="testGeminiBtn">Testar</button></span><small id="geminiConfigured" class="field-help">Não configurada</small></label>
+              <label>Modelo Gemini <input id="geminiModel" value="gemini-3.8-flash"/><small class="field-help">Modelo multimodal para análise e geração.</small></label>
+              <label class="span-two">Endereço da Central de Soluções <input id="centralUrl" type="url" placeholder="https://..."/><small class="field-help">Endereço de referência. A consulta oficial exige API ou sincronização autorizada.</small></label>
+              <label class="span-two check-row"><span class="switch-line"><input id="centralAutoSearch" type="checkbox" checked/> <b>Buscar automaticamente artigos na Central de Soluções durante a análise</b></span><small class="field-help">Ao analisar um atendimento, o Gemini cria até 3 termos de pesquisa, o site consulta a Central (a mesma busca do campo “Qual sua dúvida?”) e o passo a passo oficial do artigo correspondente é usado no registro SGD. Os artigos encontrados ficam salvos na base de procedimentos.</small></label>
+              <div class="settings-submit span-two"><button class="btn btn-primary" type="submit">Salvar configurações</button><span id="settingsMessage" class="muted"></span></div>
+            </form>
+            <div class="security-callout"><b>Segurança e produção</b><p>Este MVP armazena dados no disco local. Antes de uso com clientes reais, publique somente em HTTPS, restrinja o acesso, defina retenção dos arquivos, revise a política LGPD e configure backup/armazenamento privado. Não salve credenciais em variáveis expostas ao frontend.</p></div>
+          </div>
+
+          <div class="admin-pane hidden" data-admin-pane="knowledge">
+            <div class="page-card-head compact-head"><div><h3>Base de procedimentos</h3><p>Importe artigos exportados ou autorizados da Central em TXT, Markdown ou JSON. A busca é feita somente nesses conteúdos importados.</p></div><span class="source-count" id="settingsKnowledgeCount">0 artigos</span></div>
+            <div class="central-modules"><div class="central-modules-head"><div><b>Importar módulos da Central de Soluções</b><small>Baixa todos os artigos do módulo (com o texto completo) para a base local. Clique em Atualizar para trazer artigos novos ou alterados. Uma importação por vez.</small></div><span id="centralModulesRunning" class="muted"></span></div><div id="centralModulesList" class="central-modules-list"></div><div class="central-modules-other"><select id="centralOtherModule" class="plain-select" aria-label="Outros módulos"></select><button type="button" id="centralOtherImport" class="btn btn-secondary btn-mini">Importar módulo</button></div></div>
+            <form id="knowledgeForm" class="import-row"><input id="knowledgeFile" type="file" accept=".txt,.md,.json" required/><button class="btn btn-secondary" type="submit">Importar base</button><span id="importMessage" class="muted"></span></form>
+            <form id="centralImportForm" class="central-import"><label for="centralImportUrls">Importar artigos da Central por link <small class="field-help">um por linha, até 30 por vez · ex.: https://suporte.dominioatendimento.com/central/faces/solucao.html?codigo=6111</small></label><textarea id="centralImportUrls" class="notes-area" rows="4" placeholder="Cole aqui os links dos artigos da Central de Soluções"></textarea><div class="settings-submit"><button class="btn btn-secondary" type="submit" id="centralImportBtn">Importar da Central</button><span id="centralImportMessage" class="muted"></span></div><div id="centralImportResults" class="central-import-results"></div></form>
+            <form id="articleForm" class="settings-grid article-form"><label>Título do artigo <input id="articleTitle" minlength="3" maxlength="200" placeholder="Ex.: Como reprocessar a folha de pagamento" required/></label><label>Link na Central (opcional) <input id="articleUrl" type="url" maxlength="1000" placeholder="https://suporte.dominioatendimento.com/..."/></label><label class="span-two">Conteúdo do artigo <textarea id="articleBody" class="notes-area" rows="6" minlength="20" placeholder="Cole aqui o texto do artigo da Central de Soluções (passo a passo, causa, solução)." required></textarea></label><div class="settings-submit span-two"><button class="btn btn-secondary" type="submit">Adicionar artigo</button><span id="articleMessage" class="muted"></span></div></form>
+          </div>
         </div>
       </section>
 
-      <section id="knowledgeView" class="view-section hidden"><div class="page-card"><div class="page-card-head"><div><span class="section-kicker">BASE IMPORTADA</span><h2>Base de procedimentos</h2><p>Conteúdos que foram importados por um administrador para consulta contextual.</p></div><button class="btn btn-secondary" data-view="settings">Gerenciar base</button></div><div id="knowledgePageList" class="article-list page-articles"></div></div></section>
+      <section id="knowledgeView" class="view-section hidden"><div class="page-card"><div class="page-card-head"><div><span class="section-kicker">BASE IMPORTADA</span><h2>Base de procedimentos</h2><p>Artigos da Central de Soluções organizados por módulo. A IA consulta esta base durante a análise do atendimento.</p></div><button class="btn btn-secondary admin-only" data-view="admin" data-admin-tab="knowledge">Gerenciar base</button></div><div class="kb-toolbar"><input id="kbSearch" type="search" maxlength="200" placeholder="Pesquisar artigos em todos os módulos…" autocomplete="off"/><span id="kbTotal" class="source-count">0 artigos</span></div><div id="kbModules" class="kb-modules"></div><div id="kbModuleView" class="hidden"><div class="kb-module-head"><button type="button" id="kbBack" class="btn btn-quiet btn-mini">← Módulos</button><h3 id="kbModuleTitle"></h3><span id="kbModuleCount" class="source-count"></span></div><div id="knowledgePageList" class="article-list page-articles"></div><div id="kbPager" class="kb-pager hidden"><button type="button" id="kbPrev" class="btn btn-quiet btn-mini">‹ Anterior</button><span id="kbPageInfo" class="muted"></span><button type="button" id="kbNext" class="btn btn-quiet btn-mini">Próxima ›</button></div></div></div></section>
       <section id="macrosView" class="view-section hidden"><div class="page-card"><span class="section-kicker">EM DESENVOLVIMENTO</span><h2>Macros da equipe</h2><p class="muted">A área está reservada para modelos de resposta padronizados. Nesta primeira versão, o foco está na captura, transcrição, análise e registro SGD.</p></div></section>
-      <section id="guideView" class="view-section hidden"><div class="page-card guide-card"><span class="section-kicker">GUIA RÁPIDO</span><h2>Como utilizar o Suporte IA</h2><ol><li>Cadastre as chaves Groq e Gemini em <b>Chaves API & Conta</b> (perfil administrador).</li><li>Importe artigos reais da Central de Soluções em TXT, Markdown ou JSON. A integração direta depende de API/exportação autorizada.</li><li>Clique em <b>Iniciar atendimento</b> e selecione a tela, janela ou guia na janela do navegador.</li><li>Marque a opção de compartilhar áudio do sistema quando o navegador apresentar essa opção. Conceda acesso ao microfone.</li><li>O sistema registra as duas fontes separadamente e envia trechos para transcrição conforme a gravação avança.</li><li>Encerre, aguarde o envio dos últimos trechos, inclua notas complementares e clique em analisar.</li><li>Gere o SGD, revise, edite e copie o texto para o sistema oficial.</li></ol><div class="security-callout"><b>Limitações importantes</b><p>A captura de áudio do sistema depende do navegador, sistema operacional e tipo de compartilhamento. O navegador não permite escolher um monitor por script: a seleção ocorre na janela nativa. A análise visual utiliza quadros amostrados (até 12 por atendimento nesta versão), não cada frame do vídeo. Se Groq/Gemini não estiverem configurados, a aplicação salva os dados locais, mas não simula a resposta das IAs.</p></div></div></section>
+      <section id="guideView" class="view-section hidden"><div class="page-card guide-card"><span class="section-kicker">GUIA RÁPIDO</span><h2>Como utilizar o Suporte IA</h2><ol><li>Cadastre a chave do Gemini no <b>Painel do Administrador → Integrações</b> (perfil administrador).</li><li>Importe artigos reais da Central de Soluções em TXT, Markdown ou JSON. A integração direta depende de API/exportação autorizada.</li><li>Clique em <b>Iniciar atendimento</b> e selecione a tela, janela ou guia na janela do navegador.</li><li>Marque a opção de compartilhar áudio do sistema quando o navegador apresentar essa opção. Conceda acesso ao microfone.</li><li>O sistema registra as duas fontes separadamente e envia trechos para transcrição conforme a gravação avança.</li><li>Encerre, aguarde o envio dos últimos trechos, inclua notas complementares e clique em analisar.</li><li>Gere o SGD, revise, edite e copie o texto para o sistema oficial.</li></ol><div class="security-callout"><b>Limitações importantes</b><p>A captura de áudio do sistema depende do navegador, sistema operacional e tipo de compartilhamento. O navegador não permite escolher um monitor por script: a seleção ocorre na janela nativa. A análise visual utiliza quadros amostrados (até 12 por atendimento nesta versão), não cada frame do vídeo. Se o Gemini não estiver configurado, a aplicação salva os dados locais, mas não simula a resposta das IAs.</p></div></div></section>
     </main>
+  </div>
+  <div id="videoModal" class="video-modal hidden" role="dialog" aria-modal="true" aria-labelledby="videoModalTitle">
+    <div class="video-modal-box">
+      <div class="video-modal-head"><div><b id="videoModalTitle">Gravação da tela</b><span id="videoModalInfo"></span></div><button type="button" id="videoModalClose" class="video-modal-close" aria-label="Fechar">✕</button></div>
+      <video id="videoModalPlayer" controls playsinline></video>
+    </div>
+  </div>
+  <div id="userModal" class="video-modal user-modal hidden" role="dialog" aria-modal="true" aria-labelledby="userModalTitle">
+    <form id="userEditForm" class="video-modal-box user-modal-box">
+      <div class="video-modal-head"><div><b id="userModalTitle">Editar usuário</b><span id="userModalInfo"></span></div><button type="button" id="userModalClose" class="video-modal-close" aria-label="Fechar">✕</button></div>
+      <div class="user-modal-body settings-grid">
+        <label>Nome completo <input id="editFullName" maxlength="120" placeholder="Nome do colaborador"/></label>
+        <div class="field-block"><span class="field-title">Perfil</span><div class="profile-row"><select id="editProfile"></select><button type="button" class="btn btn-quiet btn-mini" data-toggle-create="editProfileCreate">+ Novo perfil</button></div><div class="inline-create hidden" id="editProfileCreate" data-create="profile" data-target="editProfile"><input maxlength="40" placeholder="Nome do perfil (ex.: Supervisor)" autocomplete="off"/><select data-access><option value="tecnico">Acesso de técnico</option><option value="admin">Acesso de administrador</option></select><button type="button" class="btn btn-secondary btn-mini" data-inline-create>Criar perfil</button><button type="button" class="btn btn-quiet btn-mini" data-toggle-create="editProfileCreate">Cancelar</button></div></div>
+        <div class="span-two field-block"><span class="field-title">Filas que participa <small class="field-help">marque uma ou mais; crie uma fila nova aqui mesmo se precisar</small></span><div id="editQueues" class="queue-checks"></div><div class="inline-create" data-create="queue" data-target="editQueues"><input maxlength="60" placeholder="Nova fila (ex.: Folha, Fiscal, Contábil)" autocomplete="off"/><button type="button" class="btn btn-secondary btn-mini" data-inline-create>+ Criar fila</button></div></div>
+        <label>Nova senha <small class="field-help">deixe em branco para manter a atual</small><input id="editPassword" type="password" minlength="10" autocomplete="new-password" placeholder="Mín. 10 caracteres"/></label>
+        <label class="switch-row"><span>Situação da conta <small class="field-help">contas desativadas não conseguem entrar</small></span><span class="switch-line"><input id="editActive" type="checkbox"/> <b id="editActiveLabel">Ativa</b></span></label>
+        <div id="userEditError" class="form-error span-two hidden"></div>
+      </div>
+      <div class="user-modal-foot"><button type="button" class="btn btn-quiet" id="userModalCancel">Cancelar</button><button type="submit" class="btn btn-primary" id="userEditSave">Salvar alterações</button></div>
+    </form>
   </div>
   <div id="toastHost" class="toast-host" aria-live="polite"></div>
   <script src="/static/app.js"></script>
