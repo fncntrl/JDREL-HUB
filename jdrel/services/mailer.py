@@ -33,6 +33,12 @@ DEFAULT_SMTP_HOST = "smtp.gmail.com"
 DEFAULT_SMTP_PORT = 587
 
 
+def mask_email(address: str) -> str:
+    """E-mail mascarado para o log (dado pessoal): gu***@jdrel.com.br."""
+    local, _, domain = (address or "").partition("@")
+    return f"{local[:2]}***@{domain}" if domain else "***"
+
+
 class MailError(Exception):
     """Falha ao enviar (configuração errada, servidor recusou, sem rede)."""
 
@@ -215,7 +221,7 @@ def send_mail(to: str, subject: str, text: str, html_body: str | None = None) ->
             "use uma senha de app (Conta Google › Segurança › Senhas de app)."
         )
     except (smtplib.SMTPException, OSError) as exc:
-        log.warning("E-mail: falha ao enviar para %s: %s", to, exc)
+        log.warning("E-mail: falha ao enviar para %s: %s", mask_email(to), exc)
         raise MailError(f"Não foi possível enviar o e-mail ({str(exc)[:160]}).")
 
 
@@ -263,3 +269,17 @@ def email_confirmation_email(name: str, link: str, hours: int) -> tuple[str, str
         "Se não foi você, ignore este e-mail: a conta não será ativada.",
     )
     return "JDREL HUB · Confirme o seu e-mail", text, html_body
+
+
+def account_exists_email(name: str, site: str) -> tuple[str, str, str]:
+    """(assunto, texto, html) de quando alguém tenta cadastrar um e-mail que
+    já tem conta (a tela responde igual nos dois casos)."""
+    text, html_body = _link_email(
+        name,
+        "Alguém tentou criar uma conta no JDREL HUB com este e-mail, mas você já tem cadastro. "
+        "Para entrar, use Entrar (ou Entrar com o Google); se esqueceu a senha, use Esqueci a senha.",
+        "Abrir o JDREL HUB",
+        site,
+        "Se não foi você, ignore este e-mail: nada mudou na sua conta.",
+    )
+    return "JDREL HUB · Você já tem uma conta", text, html_body

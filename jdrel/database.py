@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import os
 import re
 import sqlite3
@@ -313,6 +314,21 @@ def _migration_13_email_verification(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_14_login_known_ips(conn: sqlite3.Connection) -> None:
+    """IPs (só o hash) de onde cada conta já entrou com sucesso. Com o login
+    travado por excesso de erros, o dono ainda entra a partir deles."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS login_known_ips (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            ip_hash TEXT NOT NULL,
+            last_success_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, ip_hash)
+        );
+        """
+    )
+
+
 MIGRATIONS = [
     _migration_1_transcript_segments,
     _migration_2_knowledge_fts,
@@ -327,6 +343,7 @@ MIGRATIONS = [
     _migration_11_password_resets,
     _migration_12_user_deleted,
     _migration_13_email_verification,
+    _migration_14_login_known_ips,
 ]
 
 
@@ -463,6 +480,9 @@ def init_db() -> None:
             (utc_now(),),
         )
 
+        # Cadastros não confirmados há mais de 7 dias (lixo).
+        purge_stale_registrations(conn)
+
         # Criação ou atualização do administrador definido no .env.
         username = os.getenv("ADMIN_USERNAME", "admin").strip() or "admin"
         password = env_admin_password()
@@ -515,23 +535,63 @@ def init_db() -> None:
                 )
 
 
+STALE_REGISTRATION_DAYS = 7
+
+
+def purge_stale_registrations(conn: sqlite3.Connection) -> None:
+    """Apaga cadastros que nunca confirmaram o e-mail há mais de 7 dias e
+    nunca usaram o sistema (lixo de cadastros falsos ou esquecidos)."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=STALE_REGISTRATION_DAYS)).isoformat()
+    conn.execute(
+        """
+        DELETE FROM users
+        WHERE email_verified = 0 AND created_at < ?
+          AND NOT EXISTS (SELECT 1 FROM attendances a WHERE a.user_id = users.id)
+          AND NOT EXISTS (SELECT 1 FROM sgd_versions v WHERE v.user_id = users.id)
+        """,
+        (cutoff,),
+    )
+
+
 ADMIN_PASSWORD_MIN_PRODUCTION = 12
+
+ADMIN_PASSPHRASE_MIN_PRODUCTION = 20
+
+
+def admin_password_strong(password: str) -> bool:
+    """Senha aceitável para o administrador em produção: 12+ caracteres com
+    pelo menos 3 tipos (minúscula, maiúscula, número, símbolo), ou uma frase
+    longa (20+). Recusa padrões como "palavra + ano", os primeiros que as
+    listas de ataque testam."""
+    kinds = sum(
+        (
+            any(c.islower() for c in password),
+            any(c.isupper() for c in password),
+            any(c.isdigit() for c in password),
+            any(not c.isalnum() for c in password),
+        )
+    )
+    return len(password) >= ADMIN_PASSPHRASE_MIN_PRODUCTION or (
+        len(password) >= ADMIN_PASSWORD_MIN_PRODUCTION and kinds >= 3
+    )
 
 
 def env_admin_password() -> str:
     """ADMIN_PASSWORD do ambiente, se puder ser usada.
 
-    Em produção, uma senha curta é recusada: o usuário "admin" é previsível
+    Em produção, uma senha fraca é recusada: o usuário "admin" é previsível
     e é a conta mais poderosa do sistema. O administrador que já existe
     continua com a senha atual (nada é apagado) e o motivo vai para o log."""
     password = os.getenv("ADMIN_PASSWORD", "")
     production = os.getenv("APP_ENV", "development").lower() == "production"
 
-    if password and production and len(password) < ADMIN_PASSWORD_MIN_PRODUCTION:
+    if password and production and not admin_password_strong(password):
         log.error(
             "ADMIN_PASSWORD ignorada: em produção ela precisa ter pelo menos %s "
-            "caracteres. Defina uma senha longa nas variáveis do Railway.",
+            "caracteres com 3 tipos (minúscula, maiúscula, número, símbolo), ou "
+            "%s caracteres. Defina uma senha forte nas variáveis do Railway.",
             ADMIN_PASSWORD_MIN_PRODUCTION,
+            ADMIN_PASSPHRASE_MIN_PRODUCTION,
         )
         return ""
 

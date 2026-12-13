@@ -75,6 +75,12 @@ def verify_password(password: str, stored: str) -> bool:
             iterations,
         )
 
+        # Hash antigo (menos iterações): completa o custo até o atual, para o
+        # tempo do login não revelar se a conta existe (a conta inexistente é
+        # conferida contra um hash fictício com as iterações atuais).
+        if iterations < PBKDF2_ITERATIONS:
+            hashlib.pbkdf2_hmac("sha256", b"equaliza-tempo", salt, PBKDF2_ITERATIONS - iterations)
+
         return hmac.compare_digest(actual, expected)
 
     except Exception:
