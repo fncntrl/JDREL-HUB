@@ -35,6 +35,8 @@ function toast(message, type = '') {
 }
 
 function showLogin() {
+  stopPresence();
+  stopAdminRefresh();
   $('appView').classList.add('hidden');
   $('loginView').classList.remove('hidden');
 }
@@ -43,9 +45,10 @@ function showApp() {
   $('appView').classList.remove('hidden');
   $('sidebarUser').textContent = state.user.username;
   $('userAvatar').textContent = state.user.username.slice(0, 2).toUpperCase();
-  $('sidebarRole').textContent = state.user.role === 'admin' ? 'ADMINISTRADOR' : 'TÉCNICO';
+  $('sidebarRole').textContent = (state.user.profile_name || (state.user.role === 'admin' ? 'Administrador' : 'Técnico')).toUpperCase();
   document.querySelectorAll('.admin-only').forEach((el) => el.classList.toggle('hidden', state.user.role !== 'admin'));
   refreshStatus();
+  startPresence();
   showView('support');
 }
 
@@ -53,7 +56,7 @@ function setViewTitle(view) {
   const titles = {
     support: ['Suporte IA Web', 'Capture tela/áudio, gere registros padronizados SGD e acompanhe seu histórico'],
     history: ['Histórico de atendimentos', 'Consulte atendimentos salvos e registros SGD anteriores'],
-    settings: ['Chaves API & Conta', 'Configure integrações, base de procedimentos e usuários'],
+    admin: ['Painel do Administrador', 'Usuários, status online, filas, integrações e base de procedimentos'],
     knowledge: ['Base de Procedimentos', 'Consulte os artigos reais importados para o mecanismo de busca'],
     macros: ['Macros da Equipe', 'Modelos padronizados para acelerar respostas do suporte'],
     guide: ['Manual & Guia', 'Orientações de uso, captura e limitações técnicas'],
@@ -62,18 +65,18 @@ function setViewTitle(view) {
   $('pageSubtitle').textContent = titles[view][1];
 }
 function showView(view) {
-  if (view === 'settings' && state.user.role !== 'admin') {
-    toast('Somente administradores podem acessar as configurações.', 'error');
+  if (view === 'admin' && state.user.role !== 'admin') {
+    toast('Somente administradores podem acessar o Painel do Administrador.', 'error');
     return;
   }
   state.view = view;
-  const sections = ['support', 'history', 'settings', 'knowledge', 'macros', 'guide'];
+  const sections = ['support', 'history', 'admin', 'knowledge', 'macros', 'guide'];
   sections.forEach((name) => $(name + 'View').classList.toggle('hidden', name !== view));
   setViewTitle(view);
   document.querySelectorAll('.nav-item').forEach((el) => el.classList.toggle('active', el.dataset.view === view));
   $('sidebar').classList.remove('open');
   if (view === 'history') loadHistory();
-  if (view === 'settings') loadSettings();
+  if (view === 'admin') openAdmin(); else stopAdminRefresh();
   if (view === 'knowledge') loadKnowledgePage();
 }
 
@@ -110,7 +113,10 @@ $('logoutBtn').addEventListener('click', async () => {
   showLogin();
 });
 
-document.querySelectorAll('[data-view]').forEach((el) => el.addEventListener('click', () => showView(el.dataset.view)));
+document.querySelectorAll('[data-view]').forEach((el) => el.addEventListener('click', () => {
+  if (el.dataset.adminTab) state.adminTab = el.dataset.adminTab;
+  showView(el.dataset.view);
+}));
 $('mobileMenuBtn').addEventListener('click', () => $('sidebar').classList.toggle('open'));
 
 function updatePill(id, text, active) {
@@ -196,7 +202,7 @@ async function startCapture() {
   state.liveTranscribers = {};
   state.interim = {};
   state.analysis = null;
-  state.articles = [];
+  state.articles = []; state.centralTerms = []; state.analyzedNotes = ''; state.analysisPromise = null; state.autoSgdFresh = false;
   state.capturedFrames = [];
   state.lastFramePixels = null;
   state.lastFrameSecond = 0;
@@ -207,11 +213,9 @@ async function startCapture() {
   $('technicianNotes').value = '';
   $('sgdOutput').value = '';
   renderSgdSummary({});
-  renderCentralLinks([]);
   $('copyBtn').disabled = true; $('shortBtn').disabled = true; $('didacticBtn').disabled = true; $('validateBtn').disabled = true; $('versionsBtn').disabled = true; $('versionsPanel').classList.add('hidden');
   $('sgdState').className = 'state-pill state-idle'; $('sgdState').innerHTML = '<i></i> Não gerado';
   $('analysisResult').innerHTML = '<div class="empty-state compact"><span>◌</span><b>Atendimento sendo capturado</b><small>A transcrição aparecerá progressivamente conforme os trechos forem enviados.</small></div>';
-  $('articleList').innerHTML = '<div class="knowledge-empty">Aguarde a análise para pesquisar na base importada.</div>';
   $('validationResult').classList.add('hidden');
   $('screenPreview').querySelector('.preview-placeholder')?.classList.add('hidden');
   $('screenVideo').classList.remove('hidden');
@@ -275,6 +279,8 @@ async function startCapture() {
   captureFrameIfRelevant();
   state.frameTimer = setInterval(captureFrameIfRelevant, 12000);
   state.transcribeTimer = setInterval(() => transcribePending(), 30000);
+  state.liveLastCount = 0;
+  state.centralLiveTimer = setInterval(centralLivePreview, 60000);
   display.getVideoTracks()[0].addEventListener('ended', () => { if (!state.stopping) stopCapture(); }, { once: true });
   toast('Atendimento iniciado. A transcrição ao vivo começa em instantes: as falas aparecem enquanto são ditas.', 'success');
 }
@@ -1229,7 +1235,7 @@ async function stopCapture() {
   $('captureState').className = 'state-pill state-warn';
   $('captureState').innerHTML = '<i></i> Finalizando';
   $('transcriptionStatus').textContent = 'Enviando os últimos trechos…';
-  clearInterval(state.timer); clearInterval(state.frameTimer); clearInterval(state.transcribeTimer);
+  clearInterval(state.timer); clearInterval(state.frameTimer); clearInterval(state.transcribeTimer); clearInterval(state.centralLiveTimer);
   $('timer').textContent = fmtDuration((Date.now() - state.startedAt) / 1000);
   const captureSeconds = (Date.now() - state.startedAt) / 1000;
   // Para as gravações completas junto com os trechos, para a prévia cobrir tudo.
@@ -1287,11 +1293,18 @@ async function stopCapture() {
   $('startBtn').disabled = false;
   setVideoOptionsLocked(false);
   $('stopBtn').disabled = true;
-  $('analyzeBtn').disabled = !state.transcripts.length && !state.pendingAudio && !$('technicianNotes').value.trim();
+  const hasContent = Boolean(state.transcripts.length || state.pendingAudio || $('technicianNotes').value.trim());
+  $('analyzeBtn').disabled = !hasContent;
+  $('generateBtn').disabled = !hasContent;
   $('transcriptionStatus').textContent = state.transcripts.length
     ? `${state.transcripts.length} falas transcritas${state.pendingAudio ? ` · ${state.pendingAudio} trecho(s) não transcritos (Analisar tenta de novo)` : ''}`
     : state.pendingAudio ? `${state.pendingAudio} trecho(s) não transcritos · clique em Analisar para tentar de novo` : 'Nenhuma fala reconhecida · confira se o áudio foi compartilhado e a chave do Gemini';
-  toast('Atendimento encerrado e arquivos enviados. Revise a transcrição e analise para gerar o SGD.', 'success');
+  if (hasContent) {
+    toast('Atendimento encerrado. A IA já está analisando; você pode clicar em Gerar registro SGD.', 'success');
+    runAnalysis({ auto: true, withSgd: !$('sgdOutput').value.trim() });
+  } else {
+    toast('Atendimento encerrado, mas nenhuma fala foi transcrita. Escreva as notas do técnico para gerar o SGD.', 'error');
+  }
 }
 
 async function saveCapturedFrames() {
@@ -1307,43 +1320,83 @@ async function saveCapturedFrames() {
 $('startBtn').addEventListener('click', startCapture);
 $('stopBtn').addEventListener('click', stopCapture);
 $('technicianNotes').addEventListener('input', () => {
-  $('analyzeBtn').disabled = !!state.displayStream && !state.stopping || (!state.attendanceId && !state.transcripts.length);
+  const blocked = !!state.displayStream && !state.stopping || (!state.attendanceId && !state.transcripts.length);
+  $('analyzeBtn').disabled = blocked || !!state.analysisPromise;
+  if (!blocked && state.attendanceId && !state.stopping) $('generateBtn').disabled = false;
 });
 
-$('analyzeBtn').addEventListener('click', async () => {
-  if (!state.attendanceId) { toast('Inicie um atendimento antes de analisar.', 'error'); return; }
+// Análise do atendimento. Roda sozinha ao encerrar e antes de gerar o SGD;
+// o botão "Reanalisar" permite refazer. Nunca roda duas vezes ao mesmo tempo.
+function runAnalysis({ auto = false, withSgd = false } = {}) {
+  if (!state.attendanceId) { toast('Inicie um atendimento antes de analisar.', 'error'); return Promise.resolve(false); }
+  if (state.analysisPromise) return state.analysisPromise;
+  const attendanceId = state.attendanceId;
+  const notes = $('technicianNotes').value;
   $('analyzeBtn').disabled = true;
   $('aiState').className = 'state-pill state-warn';
-  $('aiState').innerHTML = '<i></i> Analisando';
-  $('analysisResult').innerHTML = `<div class="empty-state compact"><span>◌</span><b>Gemini analisando o atendimento…</b><small>${state.pendingAudio ? 'Transcrevendo o áudio salvo e depois cruzando' : 'Cruzando'} transcrição, notas e quadros de tela capturados.</small></div>`;
-  try {
-    const result = await api(`/api/attendances/${state.attendanceId}/analyze`, { method: 'POST', body: { notes: $('technicianNotes').value } });
-    state.analysis = result.analysis;
-    state.articles = result.articles || [];
-    if (Array.isArray(result.segments)) {
-      state.transcripts = result.segments;
-      state.pendingAudio = 0;
-      renderTranscript();
-      $('transcriptionStatus').textContent = `${state.transcripts.length} falas transcritas${result.gemini_transcribed_chunks ? ' (Gemini)' : ''}`;
+  $('aiState').innerHTML = `<i></i> ${auto ? 'Analisando automaticamente' : 'Analisando'}`;
+  $('analysisResult').innerHTML = `<div class="empty-state compact"><span>◌</span><b>Gemini analisando o atendimento…</b><small>${state.pendingAudio ? 'Transcrevendo o áudio salvo e depois cruzando' : 'Cruzando'} transcrição, notas e quadros de tela, e buscando o artigo correspondente na Central de Soluções. Você já pode clicar em Gerar registro SGD.</small></div>`;
+  const token = {};
+  state.analysisToken = token;
+  state.analysisPromise = (async () => {
+    try {
+      const result = await api(`/api/attendances/${attendanceId}/analyze`, { method: 'POST', body: { notes, with_sgd: withSgd } });
+      if (state.attendanceId !== attendanceId) return false; // outro atendimento foi aberto
+      state.analysis = result.analysis;
+      state.analyzedNotes = notes;
+      state.articles = result.articles || [];
+      if (Array.isArray(result.segments)) {
+        state.transcripts = result.segments;
+        state.pendingAudio = 0;
+        renderTranscript();
+        $('transcriptionStatus').textContent = `${state.transcripts.length} falas transcritas${result.gemini_transcribed_chunks ? ' (Gemini)' : ''}`;
+      }
+      if (result.transcription_warning) toast(result.transcription_warning, 'error');
+      state.centralTerms = result.central_terms || [];
+      if (result.central_warning) toast(`${result.central_warning} Usando só a base local.`, 'error');
+      renderAnalysis(state.analysis);
+      $('aiState').className = 'state-pill state-live';
+      $('aiState').innerHTML = '<i></i> Análise concluída';
+      if (!$('sgdOutput').value.trim()) {
+        $('sgdState').className = 'state-pill state-warn';
+        $('sgdState').innerHTML = '<i></i> Pronto para gerar';
+      }
+      const found = state.articles.filter((item) => item.source === 'Central de Soluções' || item.origem).length;
+      if (result.sgd?.registro) {
+        state.autoSgdFresh = true;
+        await applySgdResult(result.sgd, `${auto ? 'Atendimento analisado e registro SGD gerado automaticamente' : 'Análise e registro SGD prontos'}${found ? ` · ${found} artigo(s) da Central` : ''}. Revise antes de copiar.`);
+      } else {
+        if (withSgd && result.sgd_error) toast(result.sgd_error, 'error');
+        toast(`Análise concluída${found ? ` · ${found} artigo(s) da Central encontrado(s)` : ''}.`, 'success');
+      }
+      return true;
+    } catch (error) {
+      if (state.attendanceId !== attendanceId) return false;
+      $('analysisResult').innerHTML = `<div class="empty-state compact"><b>Não foi possível concluir a análise</b><small>${escapeHtml(error.message)}</small></div>`;
+      $('aiState').className = 'state-pill state-warn';
+      $('aiState').innerHTML = '<i></i> Verifique integração';
+      toast(error.message, 'error');
+      return false;
+    } finally {
+      if (state.analysisToken === token) state.analysisPromise = null;
+      if (state.attendanceId === attendanceId) $('analyzeBtn').disabled = false;
     }
-    if (result.transcription_warning) toast(result.transcription_warning, 'error');
-    renderAnalysis(state.analysis);
-    renderArticles(state.articles);
-    $('aiState').className = 'state-pill state-live';
-    $('aiState').innerHTML = '<i></i> Análise concluída';
-    $('sgdState').className = 'state-pill state-warn';
-    $('sgdState').innerHTML = '<i></i> Pronto para gerar';
-    $('generateBtn').disabled = false;
-    $('validateBtn').disabled = true;
-    toast(`Análise concluída. ${result.frames_used} quadro(s) visual(is) utilizado(s).`, 'success');
-  } catch (error) {
-    $('analysisResult').innerHTML = `<div class="empty-state compact"><b>Não foi possível concluir a análise</b><small>${escapeHtml(error.message)}</small></div>`;
-    $('aiState').className = 'state-pill state-warn';
-    $('aiState').innerHTML = '<i></i> Verifique integração';
-    toast(error.message, 'error');
-  } finally { $('analyzeBtn').disabled = false; }
-});
+  })();
+  return state.analysisPromise;
+}
+$('analyzeBtn').addEventListener('click', () => runAnalysis());
 
+// Artigos da Central que a análise apontou como correspondentes (só leitura).
+function centralRefsHtml() {
+  const articles = (state.articles || []).slice().sort((a, b) => (b.relevance || 0) - (a.relevance || 0));
+  const terms = state.centralTerms || [];
+  if (!articles.length && !terms.length) return '';
+  const list = articles.length
+    ? articles.map((item) => `<div class="central-ref"><div class="central-ref-main">${item.module ? `<span class="module-tag">${escapeHtml(item.module)}</span>` : ''}<b title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</b></div><div class="central-ref-meta"><span class="relevance">${Math.round((item.relevance || 0) * 100)}%</span>${safeHttpUrl(item.url) ? `<a href="${escapeHtml(safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer">Abrir ↗</a>` : ''}</div>${item.match_reason ? `<small>${escapeHtml(item.match_reason)}</small>` : ''}</div>`).join('')
+    : '<small class="central-ref-empty">Nenhum artigo da Central correspondeu a este atendimento.</small>';
+  const searched = terms.length ? `<small class="central-ref-terms">Pesquisado na Central: ${terms.map((t) => `“${escapeHtml(t)}”`).join(', ')}</small>` : '';
+  return `<div class="central-refs"><div class="central-refs-head"><b>ARTIGOS DA CENTRAL USADOS COMO REFERÊNCIA</b><span class="source-count">${articles.length}</span></div>${searched}${list}</div>`;
+}
 function renderAnalysis(data) {
   const sections = [
     ['Problema identificado', data.problema], ['Módulo / funcionalidade', data.modulo],
@@ -1353,44 +1406,85 @@ function renderAnalysis(data) {
     ['Pendências', data.pendencias], ['Procedimentos recomendados', data.procedimentos_recomendados],
     ['Observações de confiança', data.observacoes_de_confianca],
   ];
-  $('analysisResult').innerHTML = `<div class="analysis-block">${sections.filter(([, value]) => value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && !value.length)).map(([title, value]) => `<div class="analysis-field"><b>${escapeHtml(title)}</b>${Array.isArray(value) ? `<ul>${value.map((item) => `<li>${escapeHtml(typeof item === 'string' ? item : JSON.stringify(item))}</li>`).join('')}</ul>` : `<p>${escapeHtml(typeof value === 'string' ? value : JSON.stringify(value))}</p>`}</div>`).join('')}</div>`;
+  $('analysisResult').innerHTML = centralRefsHtml() + `<div class="analysis-block">${sections.filter(([, value]) => value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && !value.length)).map(([title, value]) => `<div class="analysis-field"><b>${escapeHtml(title)}</b>${Array.isArray(value) ? `<ul>${value.map((item) => `<li>${escapeHtml(typeof item === 'string' ? item : JSON.stringify(item))}</li>`).join('')}</ul>` : `<p>${escapeHtml(typeof value === 'string' ? value : JSON.stringify(value))}</p>`}</div>`).join('')}</div>`;
 }
 
-function renderArticles(articles) {
-  $('articleCount').textContent = `${articles.length} encontrados`;
-  $('knowledgeSourceText').textContent = articles.length ? 'Resultados da base local importada' : 'Nenhum artigo correspondente encontrado na base importada';
-  if (!articles.length) {
-    $('articleList').innerHTML = '<div class="knowledge-empty">Nenhum artigo correspondente foi encontrado na base importada. A Central oficial não está conectada nesta versão. Nenhum procedimento foi inventado.</div>';
-    return;
-  }
-  $('articleList').innerHTML = articles.map((item) => `<article class="article-card"><div class="article-card-head"><b>${escapeHtml(item.title)}</b><span class="relevance">Relevância ${Math.round((item.relevance || 0) * 100)}%</span></div><p>${escapeHtml(item.description || '')}</p>${item.match_reason ? `<p class="article-source">Correspondência: ${escapeHtml(item.match_reason)}</p>` : ''}<div class="article-card-head"><span class="article-source">Fonte: ${escapeHtml(item.source || 'Base importada')}</span>${safeHttpUrl(item.url) ? `<a href="${escapeHtml(safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer">Abrir artigo ↗</a>` : '<span class="article-source">Sem link original</span>'}</div></article>`).join('');
+// Mostra um registro SGD (gerado agora ou automaticamente ao encerrar).
+async function applySgdResult(result, message) {
+  $('sgdOutput').value = result.registro || '';
+  renderSgdSummary({ module: result.modulo, subject: result.assunto, question: result.duvida });
+  $('sgdState').className = 'state-pill state-live';
+  $('sgdState').innerHTML = '<i></i> Registro gerado';
+  $('copyBtn').disabled = !result.registro;
+  $('shortBtn').disabled = false; $('didacticBtn').disabled = false;
+  $('validateBtn').disabled = !result.registro;
+  $('versionsBtn').disabled = false;
+  await loadVersions(false);
+  if (message) toast(message, 'success');
 }
-
+function notesChangedSinceAnalysis() {
+  const notes = $('technicianNotes').value;
+  return Boolean(notes.trim()) && notes !== (state.analyzedNotes ?? '');
+}
 async function generateRegister(mode = 'normal') {
   if (!state.attendanceId) return;
   $('generateBtn').disabled = true;
   $('shortBtn').disabled = true; $('didacticBtn').disabled = true;
-  $('sgdState').className = 'state-pill state-warn';
-  $('sgdState').innerHTML = '<i></i> Gerando';
-  $('sgdOutput').value = 'Gerando registro SGD…';
   try {
+    // 1) Análise em andamento (ex.: automática ao encerrar): espera.
+    if (state.analysisPromise) {
+      $('sgdState').className = 'state-pill state-warn';
+      $('sgdState').innerHTML = '<i></i> Aguardando a análise';
+      if (!$('sgdOutput').value.trim()) $('sgdOutput').value = 'Aguardando a análise do atendimento terminar (o registro sai junto)…';
+      await state.analysisPromise;
+    }
+    const hasAnalysis = state.analysis && Object.keys(state.analysis).length;
+    // 2) O registro automático já está na tela e nada mudou: não gera de novo.
+    if (mode === 'normal' && state.autoSgdFresh && !notesChangedSinceAnalysis() && $('sgdOutput').value.trim()) {
+      state.autoSgdFresh = false; // um segundo clique gera uma nova versão
+      toast('O registro já foi gerado automaticamente ao encerrar. Clique de novo em Gerar para criar outra versão, ou use Mais curto / Mais didático.', 'success');
+      return;
+    }
+    // 3) Sem análise, ou notas novas: analisa (e no modo normal já sai o SGD).
+    if (!hasAnalysis || notesChangedSinceAnalysis()) {
+      $('sgdState').className = 'state-pill state-warn';
+      $('sgdState').innerHTML = '<i></i> Analisando';
+      $('sgdOutput').value = 'Analisando o atendimento, buscando o artigo na Central e gerando o registro…';
+      const ok = await runAnalysis({ withSgd: mode === 'normal' });
+      if (ok && mode === 'normal' && state.autoSgdFresh) { state.autoSgdFresh = false; return; }
+      if (!ok) toast('A análise falhou; gerando o registro direto da transcrição.', 'error');
+    }
+    // 4) Geração dedicada (também é o plano B quando a análise falha).
+    $('sgdState').className = 'state-pill state-warn';
+    $('sgdState').innerHTML = '<i></i> Gerando';
+    $('sgdOutput').value = 'Gerando registro SGD…';
     const result = await api(`/api/attendances/${state.attendanceId}/generate`, { method: 'POST', body: { mode, notes: $('technicianNotes').value } });
-    $('sgdOutput').value = result.registro || '';
-    renderSgdSummary({ module: result.modulo, subject: result.assunto, question: result.duvida });
-    $('sgdState').className = 'state-pill state-live';
-    $('sgdState').innerHTML = '<i></i> Registro gerado';
-    $('copyBtn').disabled = !result.registro;
-    $('shortBtn').disabled = false; $('didacticBtn').disabled = false;
-    $('validateBtn').disabled = !result.registro;
-    $('versionsBtn').disabled = false;
-    await loadVersions(false);
-    toast('Registro SGD gerado. Revise antes de copiar.', 'success');
+    state.autoSgdFresh = false;
+    await applySgdResult(result, 'Registro SGD gerado. Revise antes de copiar.');
   } catch (error) {
     $('sgdOutput').value = '';
     $('sgdState').className = 'state-pill state-warn';
     $('sgdState').innerHTML = '<i></i> Falha na geração';
     toast(error.message, 'error');
-  } finally { $('generateBtn').disabled = false; }
+  } finally {
+    $('generateBtn').disabled = false;
+    if ($('sgdOutput').value.trim()) { $('shortBtn').disabled = false; $('didacticBtn').disabled = false; }
+  }
+}
+
+// Prévia durante o atendimento: busca na Central pelas palavras-chave da
+// transcrição (sem IA), a cada minuto, para os artigos já estarem prontos.
+async function centralLivePreview() {
+  if (!state.attendanceId || !state.displayStream || state.stopping) return;
+  const count = state.transcripts.length;
+  if (!count || count === state.liveLastCount) return;
+  state.liveLastCount = count;
+  try {
+    const data = await api(`/api/attendances/${state.attendanceId}/central-live`, { method: 'POST' });
+    if (!data.enabled || !data.articles?.length || (state.analysis && Object.keys(state.analysis).length)) return;
+    state.livePreview = data;
+    $('analysisResult').innerHTML = `<div class="central-refs"><div class="central-refs-head"><b>PRÉVIA · POSSÍVEIS ARTIGOS DA CENTRAL</b><span class="source-count">${data.articles.length}</span></div>${data.terms?.length ? `<small class="central-ref-terms">Pelas palavras da conversa: ${data.terms.map((t) => `“${escapeHtml(t)}”`).join(', ')}</small>` : ''}${data.articles.map((item) => `<div class="central-ref"><div class="central-ref-main">${item.module ? `<span class="module-tag">${escapeHtml(item.module)}</span>` : ''}<b title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</b></div><div class="central-ref-meta">${safeHttpUrl(item.url) ? `<a href="${escapeHtml(safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer">Abrir ↗</a>` : ''}</div></div>`).join('')}<small class="central-ref-terms">Ao encerrar, a IA confirma qual artigo corresponde ao atendimento.</small></div>`;
+  } catch (_) { /* prévia é opcional */ }
 }
 // Assunto e interpretação da dúvida: gerados junto com o SGD, editáveis e copiáveis.
 function renderSgdSummary({ module = '', subject = '', question = '' } = {}) {
@@ -1427,35 +1521,6 @@ async function copyField(id, label) {
 }
 $('copySubjectBtn').addEventListener('click', () => copyField('sgdSubject', 'Assunto'));
 $('copyQuestionBtn').addEventListener('click', () => copyField('sgdQuestion', 'Interpretação da dúvida'));
-
-// Artigos da Central informados pelo técnico (o site lê o passo a passo pelo link).
-function renderCentralLinks(links) {
-  $('centralLinkList').innerHTML = (links || []).map((item) => `<div class="central-link-item"><span class="module-tag">Central</span><b title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</b>${safeHttpUrl(item.url) ? `<a href="${escapeHtml(safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer">Abrir ↗</a>` : ''}<button type="button" data-remove-link="${escapeHtml(item.url)}" title="Remover do atendimento">✕</button></div>`).join('');
-  document.querySelectorAll('[data-remove-link]').forEach((btn) => btn.addEventListener('click', async () => {
-    if (!state.attendanceId) return;
-    try {
-      const data = await api(`/api/attendances/${state.attendanceId}/central-links?url=${encodeURIComponent(btn.dataset.removeLink)}`, { method: 'DELETE' });
-      renderCentralLinks(data.links);
-    } catch (error) { toast(error.message, 'error'); }
-  }));
-}
-$('centralLinkForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const urls = $('centralLinkInput').value.trim();
-  if (!urls) return;
-  if (!state.attendanceId) { toast('Inicie ou abra um atendimento antes de adicionar o artigo.', 'error'); return; }
-  $('centralLinkBtn').disabled = true;
-  $('centralLinkBtn').textContent = 'Lendo…';
-  try {
-    const data = await api(`/api/attendances/${state.attendanceId}/central-links`, { method: 'POST', body: { urls } });
-    renderCentralLinks(data.links);
-    $('centralLinkInput').value = '';
-    $('knowledgeCount').textContent = data.total;
-    if (data.errors?.length) toast(data.errors.join(' · '), 'error');
-    else toast('Artigo da Central lido e vinculado. Ele será usado na análise e no registro SGD.', 'success');
-  } catch (error) { toast(error.message, 'error'); }
-  finally { $('centralLinkBtn').disabled = false; $('centralLinkBtn').textContent = 'Adicionar'; }
-});
 
 $('generateBtn').addEventListener('click', () => generateRegister('normal'));
 $('shortBtn').addEventListener('click', () => generateRegister('short'));
@@ -1515,16 +1580,119 @@ $('sgdOutput').addEventListener('blur', async () => {
   catch (error) { toast(`Não foi possível salvar a edição: ${error.message}`, 'error'); }
 });
 
+const historyState = { items: [], total: 0, selected: new Set() };
 async function loadHistory() {
   $('historyTable').innerHTML = '<div class="loading-line">Carregando histórico…</div>';
+  historyState.selected.clear();
   try {
     const data = await api('/api/attendances');
-    if (!data.items.length) { $('historyTable').innerHTML = '<div class="loading-line">Nenhum atendimento salvo ainda.</div>'; return; }
-    $('historyTable').innerHTML = `<div class="history-row history-head"><span>INÍCIO</span><span>RESPONSÁVEL</span><span>DURAÇÃO</span><span>STATUS</span><span>AÇÃO</span></div>${data.items.map((item) => `<div class="history-row"><b>${new Date(item.started_at).toLocaleString('pt-BR')}</b><span>${escapeHtml(item.username || state.user.username)}</span><span>${fmtDuration(item.duration_seconds || 0)}</span><span>${item.status === 'finalizado' ? 'Finalizado' : 'Em andamento'}</span><button class="history-open" data-open-attendance="${item.id}">Abrir registro</button></div>`).join('')}`;
-    document.querySelectorAll('[data-open-attendance]').forEach((btn) => btn.addEventListener('click', () => openAttendance(btn.dataset.openAttendance)));
-  } catch (error) { $('historyTable').innerHTML = `<div class="loading-line">${escapeHtml(error.message)}</div>`; }
+    historyState.items = data.items;
+    historyState.total = data.total ?? data.items.length;
+    renderHistory();
+  } catch (error) {
+    $('historyBulkBar').classList.add('hidden');
+    $('historyTable').innerHTML = `<div class="loading-line">${escapeHtml(error.message)}</div>`;
+  }
 }
+function historyLabel(item) { return new Date(item.started_at).toLocaleString('pt-BR'); }
+function renderHistory() {
+  const items = historyState.items;
+  $('historyBulkBar').classList.toggle('hidden', !items.length);
+  if (!items.length) { $('historyTable').innerHTML = '<div class="loading-line">Nenhum atendimento salvo ainda.</div>'; return; }
+  $('historyTable').innerHTML = `<div class="history-row history-head"><label class="history-check" title="Selecionar todos"><input type="checkbox" id="historySelectAll"/></label><span>INÍCIO</span><span>RESPONSÁVEL</span><span>DURAÇÃO</span><span>STATUS</span><span>AÇÃO</span></div>${items.map((item) => `<div class="history-row ${historyState.selected.has(item.id) ? 'is-selected' : ''}"><label class="history-check"><input type="checkbox" data-select-attendance="${item.id}" ${historyState.selected.has(item.id) ? 'checked' : ''}/></label><b>${historyLabel(item)}</b><span>${escapeHtml(item.username || state.user.username)}</span><span>${fmtDuration(item.duration_seconds || 0)}</span><span>${item.status === 'finalizado' ? 'Finalizado' : 'Em andamento'}</span><span class="history-actions"><button class="history-open" data-open-attendance="${item.id}">Abrir registro</button><button class="history-open history-delete" data-delete-attendance="${item.id}" title="Excluir registro">Excluir</button></span></div>`).join('')}`;
+  updateHistoryBulk();
+}
+function updateHistoryBulk() {
+  const count = historyState.selected.size;
+  const items = historyState.items;
+  $('historySelectedCount').textContent = count ? `${count} selecionado${count === 1 ? '' : 's'}` : 'Nenhum selecionado';
+  $('historyDeleteSelected').disabled = !count;
+  $('historyDeleteSelected').textContent = count ? `Excluir selecionados (${count})` : 'Excluir selecionados';
+  $('historyDeleteAll').textContent = `Excluir todos (${historyState.total})`;
+  const all = $('historySelectAll');
+  if (all) {
+    all.checked = count > 0 && count === items.length;
+    all.indeterminate = count > 0 && count < items.length;
+  }
+  document.querySelectorAll('[data-select-attendance]').forEach((box) => box.closest('.history-row').classList.toggle('is-selected', box.checked));
+}
+$('historyTable').addEventListener('change', (event) => {
+  if (event.target.id === 'historySelectAll') {
+    const on = event.target.checked;
+    historyState.selected = new Set(on ? historyState.items.map((item) => item.id) : []);
+    document.querySelectorAll('[data-select-attendance]').forEach((box) => { box.checked = on; });
+  } else if (event.target.dataset.selectAttendance) {
+    const id = event.target.dataset.selectAttendance;
+    if (event.target.checked) historyState.selected.add(id); else historyState.selected.delete(id);
+  }
+  updateHistoryBulk();
+});
+$('historyTable').addEventListener('click', (event) => {
+  const open = event.target.closest('[data-open-attendance]');
+  const del = event.target.closest('[data-delete-attendance]');
+  if (open) openAttendance(open.dataset.openAttendance);
+  if (del) {
+    const item = historyState.items.find((x) => x.id === del.dataset.deleteAttendance);
+    if (item) deleteAttendance(item.id, historyLabel(item));
+  }
+});
+// O atendimento que está sendo gravado agora não pode ser apagado.
+function capturingId() { return (state.displayStream || state.stopping) ? state.attendanceId : null; }
+function afterAttendancesDeleted(ids) {
+  if (state.attendanceId && ids.includes(state.attendanceId)) {
+    // O atendimento aberto no Suporte IA Web deixou de existir.
+    state.attendanceId = null;
+    ['analyzeBtn', 'generateBtn', 'copyBtn', 'shortBtn', 'didacticBtn', 'validateBtn', 'versionsBtn'].forEach((btnId) => { $(btnId).disabled = true; });
+    $('captureState').className = 'state-pill state-idle';
+    $('captureState').innerHTML = '<i></i> Registro excluído';
+  }
+}
+$('historyDeleteSelected').addEventListener('click', async () => {
+  let ids = [...historyState.selected];
+  const live = capturingId();
+  if (live && ids.includes(live)) {
+    ids = ids.filter((id) => id !== live);
+    toast('O atendimento em andamento foi deixado de fora: encerre-o antes de excluí-lo.', 'error');
+  }
+  if (!ids.length) return;
+  if (!confirm(`Excluir ${ids.length} atendimento${ids.length === 1 ? '' : 's'} selecionado${ids.length === 1 ? '' : 's'}?\n\nSerão apagados a transcrição, as gravações de áudio e tela e o registro SGD de cada um. Essa ação não pode ser desfeita.`)) return;
+  try {
+    const result = await api('/api/attendances/bulk-delete', { method: 'POST', body: { ids } });
+    afterAttendancesDeleted(ids);
+    toast(`${result.deleted} atendimento(s) excluído(s).`, 'success');
+  } catch (error) { toast(error.message, 'error'); }
+  await loadHistory();
+});
+$('historyDeleteAll').addEventListener('click', async () => {
+  const total = historyState.total;
+  if (!total) return;
+  const scope = state.user.role === 'admin' ? 'de TODA a equipe (todos os usuários)' : 'do seu usuário';
+  const typed = prompt(`Você vai excluir TODOS os ${total} atendimentos ${scope}, com transcrições, gravações e registros SGD.\nEssa ação não pode ser desfeita.\n\nPara confirmar, digite EXCLUIR:`);
+  if (typed === null) return;
+  if (typed.trim().toUpperCase() !== 'EXCLUIR') { toast('Exclusão cancelada: a confirmação não confere.', 'error'); return; }
+  const live = capturingId();
+  try {
+    const result = await api('/api/attendances/bulk-delete', { method: 'POST', body: { all: true, exclude_ids: live ? [live] : [] } });
+    afterAttendancesDeleted(historyState.items.map((item) => item.id).filter((id) => id !== live));
+    if (live) toast('O atendimento em andamento foi mantido.', 'error');
+    toast(`${result.deleted} atendimento(s) excluído(s).`, 'success');
+  } catch (error) { toast(error.message, 'error'); }
+  await loadHistory();
+});
 $('refreshHistory').addEventListener('click', loadHistory);
+async function deleteAttendance(id, label) {
+  if (id === capturingId()) {
+    toast('Encerre o atendimento em andamento antes de excluí-lo.', 'error');
+    return;
+  }
+  if (!confirm(`Excluir o atendimento de ${label}?\n\nSerão apagados a transcrição, as gravações de áudio e tela e o registro SGD. Essa ação não pode ser desfeita.`)) return;
+  try {
+    await api(`/api/attendances/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    afterAttendancesDeleted([id]);
+    toast('Atendimento excluído.', 'success');
+  } catch (error) { toast(error.message, 'error'); }
+  await loadHistory();
+}
 async function openAttendance(id) {
   try {
     const data = await api(`/api/attendances/${id}`);
@@ -1532,7 +1700,10 @@ async function openAttendance(id) {
     state.transcripts = data.transcript || [];
     state.analysis = data.analysis || {};
     state.articles = data.articles || [];
-    renderCentralLinks(data.central_links || []);
+    state.centralTerms = [];
+    state.analysisPromise = null;
+    state.autoSgdFresh = false;
+    state.analyzedNotes = data.notes || '';
     $('technicianNotes').value = data.notes || '';
     $('sgdOutput').value = data.sgd_text || '';
     renderSgdSummary({ module: data.sgd_module, subject: data.sgd_subject, question: data.sgd_question });
@@ -1552,8 +1723,7 @@ async function openAttendance(id) {
     });
     if (Object.keys(state.analysis).length) renderAnalysis(state.analysis);
     else $('analysisResult').innerHTML = '<div class="knowledge-empty">Sem análise salva.</div>';
-    renderArticles(state.articles);
-    $('generateBtn').disabled = !Object.keys(state.analysis).length;
+    $('generateBtn').disabled = false;
     $('copyBtn').disabled = !data.sgd_text;
     $('shortBtn').disabled = !data.sgd_text;
     $('didacticBtn').disabled = !data.sgd_text;
@@ -1587,9 +1757,9 @@ async function loadSettings() {
     $('geminiConfigured').textContent = data.gemini_configured ? 'Chave cadastrada no backend' : 'Não configurada';
     $('geminiModel').value = data.gemini_model;
     $('centralUrl').value = data.central_url;
+    $('centralAutoSearch').checked = data.central_auto_search !== false;
     $('settingsKnowledgeCount').textContent = `${data.knowledge_count} artigos`;
     $('knowledgeCount').textContent = data.knowledge_count;
-    await loadUsers();
   } catch (error) { toast(error.message, 'error'); }
 }
 $('settingsForm').addEventListener('submit', async (event) => {
@@ -1601,6 +1771,7 @@ $('settingsForm').addEventListener('submit', async (event) => {
         gemini_api_key: $('geminiKey').value,
         gemini_model: $('geminiModel').value,
         central_url: $('centralUrl').value,
+        central_auto_search: $('centralAutoSearch').checked,
       },
     });
     $('geminiKey').value = '';
@@ -1668,24 +1839,566 @@ $('knowledgeForm').addEventListener('submit', async (event) => {
     toast(`${data.imported} artigos importados para a busca local.`, 'success');
   } catch (error) { $('importMessage').textContent = error.message; toast(error.message, 'error'); }
 });
+// ============================================================
+// Presença: avisa o servidor que este usuário está com o site aberto
+// ============================================================
+const presence = {
+  tabId: (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9_-]/g, ''),
+  timer: null,
+};
+function sendPresence(online = true) {
+  if (!state.user) return;
+  const body = JSON.stringify({ tab_id: presence.tabId, online });
+  // keepalive permite que o aviso de saída chegue mesmo com a aba fechando.
+  fetch('/api/presence', { method: 'POST', credentials: 'same-origin', keepalive: true, headers: { 'Content-Type': 'application/json' }, body })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => { if (data && typeof data.online_count === 'number') setNavOnline(data.online_count); })
+    .catch(() => {});
+}
+function startPresence() {
+  stopPresence();
+  sendPresence(true);
+  presence.timer = setInterval(() => sendPresence(true), 25000);
+}
+function stopPresence() {
+  if (presence.timer) clearInterval(presence.timer);
+  presence.timer = null;
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && presence.timer) sendPresence(true); });
+window.addEventListener('pagehide', () => { if (presence.timer) sendPresence(false); });
+window.addEventListener('pageshow', (event) => { if (event.persisted && presence.timer) sendPresence(true); });
+function setNavOnline(count) { $('navOnlineCount').textContent = count; }
+
+// ============================================================
+// Painel do Administrador
+// ============================================================
+Object.assign(state, { adminTab: 'users', adminUsers: [], adminQueues: [], adminProfiles: [], userFilter: 'all', adminTimer: null, editingUserId: null });
+
+function stopAdminRefresh() {
+  if (state.adminTimer) clearInterval(state.adminTimer);
+  state.adminTimer = null;
+}
+function openAdmin() {
+  setAdminTab(state.adminTab || 'users');
+  loadAdminData();
+  stopAdminRefresh();
+  state.adminTimer = setInterval(() => { if (document.visibilityState === 'visible') loadAdminUsers(true); }, 15000);
+}
+function setAdminTab(tab) {
+  state.adminTab = tab;
+  document.querySelectorAll('.admin-tab').forEach((el) => el.classList.toggle('active', el.dataset.adminTab === tab));
+  document.querySelectorAll('.admin-pane').forEach((el) => el.classList.toggle('hidden', el.dataset.adminPane !== tab));
+  if (tab === 'integrations' || tab === 'knowledge') loadSettings();
+  if (tab === 'knowledge') loadCentralModules();
+}
+document.querySelectorAll('.admin-tab').forEach((el) => el.addEventListener('click', () => setAdminTab(el.dataset.adminTab)));
+
+async function loadAdminData() {
+  await Promise.all([loadAdminQueues(), loadAdminProfiles()]);
+  await loadAdminUsers();
+}
+async function loadAdminProfiles() {
+  try {
+    const data = await api('/api/admin/profiles');
+    state.adminProfiles = data.items;
+    renderProfileOptions('newProfile', $('newProfile').value || 'tecnico');
+    if (state.editingUserId) renderProfileOptions('editProfile', $('editProfile').value);
+    renderProfiles();
+  } catch (error) { toast(error.message, 'error'); }
+}
+function accessLabel(access) { return access === 'admin' ? 'acesso de administrador' : 'acesso de técnico'; }
+function renderProfileOptions(selectId, selected, adminOnly = false) {
+  const select = $(selectId);
+  select.innerHTML = state.adminProfiles.map((p) => `<option value="${escapeHtml(p.id)}" ${adminOnly && p.access !== 'admin' ? 'disabled' : ''}>${escapeHtml(p.name)}${p.builtin ? '' : ` (${accessLabel(p.access)})`}</option>`).join('');
+  if (selected && state.adminProfiles.some((p) => p.id === selected)) select.value = selected;
+}
+function renderProfiles() {
+  $('profilesList').innerHTML = state.adminProfiles.map((p) => {
+    const members = state.adminUsers.filter((u) => u.profile_id === p.id);
+    const names = members.map((u) => `<span class="queue-member ${u.online ? 'is-online' : ''}"><i></i>${escapeHtml(u.full_name || u.username)}</span>`).join('');
+    const access = `<select class="plain-select" data-profile-access="${escapeHtml(p.id)}" ${p.builtin ? 'disabled title="O nível dos perfis padrão é fixo"' : ''}><option value="tecnico" ${p.access === 'tecnico' ? 'selected' : ''}>Acesso de técnico</option><option value="admin" ${p.access === 'admin' ? 'selected' : ''}>Acesso de administrador</option></select>`;
+    const actions = p.builtin
+      ? '<span class="me-tag">padrão</span>'
+      : `<button type="button" class="btn btn-quiet btn-mini" data-rename-profile="${escapeHtml(p.id)}">Renomear</button><button type="button" class="btn btn-quiet btn-mini btn-danger-quiet" data-delete-profile="${escapeHtml(p.id)}">Excluir</button>`;
+    return `<div class="queue-row"><div class="queue-row-head"><span class="role-tag ${p.access === 'admin' ? 'role-admin' : ''}">${escapeHtml(p.name)}</span>${access}<span class="source-count">${p.member_count} usuário${p.member_count === 1 ? '' : 's'}</span><span class="queue-actions">${actions}</span></div><div class="queue-members">${names || '<span class="muted">Nenhum usuário com este perfil.</span>'}</div></div>`;
+  }).join('');
+}
+async function saveProfile(profile, changes) {
+  try {
+    await api(`/api/admin/profiles/${encodeURIComponent(profile.id)}`, { method: 'PUT', body: { name: profile.name, access: profile.access, ...changes } });
+    toast('Perfil atualizado.', 'success');
+  } catch (error) { toast(error.message, 'error'); }
+  await loadAdminData();
+}
+$('profilesList').addEventListener('change', (event) => {
+  const select = event.target.closest('[data-profile-access]');
+  const profile = state.adminProfiles.find((p) => p.id === select?.dataset.profileAccess);
+  if (!profile) return;
+  if (profile.member_count && !confirm(`Mudar "${profile.name}" para ${accessLabel(select.value)}? Isso vale para os ${profile.member_count} usuário(s) com este perfil.`)) { select.value = profile.access; return; }
+  saveProfile(profile, { access: select.value });
+});
+$('profilesList').addEventListener('click', async (event) => {
+  const renameBtn = event.target.closest('[data-rename-profile]');
+  const deleteBtn = event.target.closest('[data-delete-profile]');
+  const id = renameBtn?.dataset.renameProfile || deleteBtn?.dataset.deleteProfile;
+  const profile = state.adminProfiles.find((p) => p.id === id);
+  if (!profile) return;
+  if (renameBtn) {
+    const name = prompt('Novo nome do perfil:', profile.name);
+    if (name && name.trim() !== profile.name) saveProfile(profile, { name });
+    return;
+  }
+  const base = profile.access === 'admin' ? 'Administrador' : 'Técnico';
+  const warn = profile.member_count ? ` ${profile.member_count} usuário(s) passarão para o perfil ${base}.` : '';
+  if (!confirm(`Excluir o perfil "${profile.name}"?${warn}`)) return;
+  try {
+    await api(`/api/admin/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    toast('Perfil excluído.', 'success');
+  } catch (error) { toast(error.message, 'error'); }
+  await loadAdminData();
+});
+$('profileForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('profileMessage').textContent = '';
+  try {
+    const result = await api('/api/admin/profiles', { method: 'POST', body: { name: $('profileName').value, access: $('profileAccess').value } });
+    $('profileName').value = '';
+    await loadAdminData();
+    toast(`Perfil ${result.name} criado.`, 'success');
+  } catch (error) { $('profileMessage').textContent = error.message; toast(error.message, 'error'); }
+});
+
+// Criação rápida de fila/perfil dentro dos formulários de usuário
+document.addEventListener('click', (event) => {
+  const toggle = event.target.closest('[data-toggle-create]');
+  if (!toggle) return;
+  const box = $(toggle.dataset.toggleCreate);
+  box.classList.toggle('hidden');
+  if (!box.classList.contains('hidden')) box.querySelector('input').focus();
+  else box.querySelector('input').value = '';
+});
+async function inlineCreate(box) {
+  const input = box.querySelector('input');
+  const name = input.value.trim();
+  if (!name) { input.focus(); return; }
+  const button = box.querySelector('[data-inline-create]');
+  button.disabled = true;
+  try {
+    if (box.dataset.create === 'queue') {
+      const keep = { newQueues: checkedQueues('newQueues'), editQueues: checkedQueues('editQueues') };
+      const result = await api('/api/admin/queues', { method: 'POST', body: { name } });
+      keep[box.dataset.target].push(result.id);
+      await loadAdminQueues();
+      renderQueueChecks('newQueues', keep.newQueues);
+      if (state.editingUserId) renderQueueChecks('editQueues', keep.editQueues);
+      toast(`Fila ${result.name} criada e marcada.`, 'success');
+    } else {
+      const access = box.querySelector('[data-access]').value;
+      const result = await api('/api/admin/profiles', { method: 'POST', body: { name, access } });
+      const keepNew = $('newProfile').value;
+      const keepEdit = $('editProfile').value;
+      await loadAdminProfiles();
+      renderProfileOptions('newProfile', box.dataset.target === 'newProfile' ? result.id : keepNew);
+      const me = state.adminUsers.find((u) => u.id === state.editingUserId)?.is_me;
+      if (state.editingUserId) renderProfileOptions('editProfile', box.dataset.target === 'editProfile' ? result.id : keepEdit, me);
+      box.classList.add('hidden');
+      toast(`Perfil ${result.name} criado e selecionado.`, 'success');
+    }
+    input.value = '';
+    renderAdminStats();
+  } catch (error) { toast(error.message, 'error'); }
+  finally { button.disabled = false; }
+}
+document.querySelectorAll('.inline-create').forEach((box) => {
+  box.querySelector('[data-inline-create]').addEventListener('click', () => inlineCreate(box));
+  // Enter cria a fila/perfil em vez de enviar o formulário do usuário.
+  box.querySelector('input').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); inlineCreate(box); }
+  });
+});
+async function loadAdminUsers(silent = false) {
+  try {
+    const data = await api('/api/admin/users');
+    state.adminUsers = data.items;
+    renderAdminStats();
+    renderUsersTable();
+    renderQueues();
+    renderProfiles();
+    setNavOnline(data.online_count);
+    $('usersUpdated').textContent = `Atualizado às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+  } catch (error) { if (!silent) toast(error.message, 'error'); }
+}
+async function loadAdminQueues() {
+  try {
+    const data = await api('/api/admin/queues');
+    state.adminQueues = data.items;
+    renderQueues();
+    renderQueueFilter();
+    renderQueueChecks('newQueues', checkedQueues('newQueues'));
+    renderAdminStats();
+  } catch (error) { toast(error.message, 'error'); }
+}
+
+function renderAdminStats() {
+  const users = state.adminUsers;
+  const active = users.filter((u) => u.active);
+  $('statUsers').textContent = users.length;
+  $('statUsersDetail').textContent = users.length - active.length ? `${active.length} ativos · ${users.length - active.length} desativados` : 'todos ativos';
+  $('statOnline').textContent = users.filter((u) => u.online).length;
+  $('statTechs').textContent = active.filter((u) => u.role === 'tecnico').length;
+  const admins = active.filter((u) => u.role === 'admin').length;
+  $('statAdmins').textContent = `${admins} administrador${admins === 1 ? '' : 'es'}`;
+  $('statQueues').textContent = state.adminQueues.length;
+}
+
+function fmtRelative(iso) {
+  if (!iso) return 'nunca acessou';
+  const diff = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (diff < 90) return 'visto agora há pouco';
+  if (diff < 3600) return `visto há ${Math.round(diff / 60)} min`;
+  if (diff < 86400) return `visto há ${Math.round(diff / 3600)} h`;
+  if (diff < 172800) return 'visto ontem';
+  return `visto em ${new Date(iso).toLocaleDateString('pt-BR')}`;
+}
+function fmtDate(iso) { return iso ? new Date(iso).toLocaleDateString('pt-BR') : '—'; }
+function initials(user) {
+  const base = (user.full_name || user.username).trim();
+  const parts = base.split(/\s+/);
+  return ((parts[0]?.[0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : (parts[0]?.[1] || ''))).toUpperCase();
+}
+
+function renderQueueFilter() {
+  const select = $('userQueueFilter');
+  const current = select.value;
+  select.innerHTML = '<option value="">Todas as filas</option><option value="__none">Sem fila</option>'
+    + state.adminQueues.map((q) => `<option value="${escapeHtml(q.id)}">Fila: ${escapeHtml(q.name)}</option>`).join('');
+  select.value = [...select.options].some((o) => o.value === current) ? current : '';
+}
+$('userQueueFilter').addEventListener('change', renderUsersTable);
+function renderUsersTable() {
+  const term = $('userSearch').value.trim().toLowerCase();
+  const filter = state.userFilter;
+  const queueFilter = $('userQueueFilter').value;
+  const rows = state.adminUsers.filter((u) => {
+    if (queueFilter === '__none' && u.queues.length) return false;
+    if (queueFilter && queueFilter !== '__none' && !u.queues.some((q) => q.id === queueFilter)) return false;
+    if (term && !`${u.username} ${u.full_name} ${u.profile_name}`.toLowerCase().includes(term)) return false;
+    if (filter === 'online') return u.online;
+    if (filter === 'offline') return u.active && !u.online;
+    if (filter === 'inactive') return !u.active;
+    if (filter === 'tecnico' || filter === 'admin') return u.role === filter;
+    return true;
+  });
+  if (!rows.length) {
+    $('usersTableBody').innerHTML = '<tr><td colspan="7" class="users-empty">Nenhum usuário encontrado com esse filtro.</td></tr>';
+    return;
+  }
+  $('usersTableBody').innerHTML = rows.map((u) => {
+    const status = !u.active
+      ? '<span class="presence presence-off-account"><i></i>Desativado</span>'
+      : u.online
+        ? '<span class="presence presence-on"><i></i>Online</span>'
+        : `<span class="presence presence-off"><i></i>Offline</span><small>${escapeHtml(fmtRelative(u.last_seen_at))}</small>`;
+    const queues = u.queues.length
+      ? u.queues.map((q) => `<span class="queue-chip">${escapeHtml(q.name)}</span>`).join('')
+      : '<span class="muted">Nenhuma fila</span>';
+    return `<tr class="${u.active ? '' : 'row-inactive'}">
+      <td class="status-cell">${status}</td>
+      <td><div class="user-cell"><span class="user-avatar small">${escapeHtml(initials(u))}</span><div><b>${escapeHtml(u.full_name || u.username)}${u.is_me ? ' <span class="me-tag">você</span>' : ''}</b><small>@${escapeHtml(u.username)}</small></div></div></td>
+      <td><span class="role-tag ${u.role === 'admin' ? 'role-admin' : ''}" title="${u.role === 'admin' ? 'Acesso de administrador' : 'Acesso de técnico'}">${escapeHtml(u.profile_name)}</span></td>
+      <td><div class="queue-chips">${queues}</div></td>
+      <td class="num">${u.attendance_count}</td>
+      <td>${fmtDate(u.created_at)}</td>
+      <td class="actions"><button type="button" class="btn btn-quiet btn-mini" data-edit-user="${escapeHtml(u.id)}">Editar</button></td>
+    </tr>`;
+  }).join('');
+}
+$('usersTableBody').addEventListener('click', (event) => {
+  const btn = event.target.closest('[data-edit-user]');
+  if (btn) openUserModal(btn.dataset.editUser);
+});
+$('userSearch').addEventListener('input', renderUsersTable);
+$('userFilter').addEventListener('click', (event) => {
+  const chip = event.target.closest('[data-filter]');
+  if (!chip) return;
+  state.userFilter = chip.dataset.filter;
+  document.querySelectorAll('#userFilter .filter-chip').forEach((el) => el.classList.toggle('active', el === chip));
+  renderUsersTable();
+});
+
+function checkedQueues(containerId) {
+  return [...$(containerId).querySelectorAll('input[type=checkbox]:checked')].map((el) => el.value);
+}
+function renderQueueChecks(containerId, selected = []) {
+  if (!state.adminQueues.length) {
+    $(containerId).innerHTML = '<span class="muted">Nenhuma fila cadastrada. Crie as filas na aba <b>Filas</b>.</span>';
+    return;
+  }
+  $(containerId).innerHTML = state.adminQueues.map((q) => `<label class="queue-check"><input type="checkbox" value="${escapeHtml(q.id)}" ${selected.includes(q.id) ? 'checked' : ''}/> ${escapeHtml(q.name)}</label>`).join('');
+}
+
+// Novo usuário
+function toggleNewUser(show) {
+  $('userForm').classList.toggle('hidden', !show);
+  $('newUserToggle').classList.toggle('hidden', show);
+  if (show) { renderQueueChecks('newQueues'); renderProfileOptions('newProfile', 'tecnico'); $('newProfileCreate').classList.add('hidden'); $('userFormMessage').textContent = ''; $('newUsername').focus(); }
+}
+$('newUserToggle').addEventListener('click', () => toggleNewUser(true));
+$('newUserCancel').addEventListener('click', () => { $('userForm').reset(); toggleNewUser(false); });
 $('userForm').addEventListener('submit', async (event) => {
   event.preventDefault();
+  $('userFormMessage').textContent = 'Criando…';
   try {
-    const result = await api('/api/admin/users/create', { method: 'POST', body: { username: $('newUsername').value, password: $('newPassword').value, role: $('newRole').value } });
-    $('newUsername').value = ''; $('newPassword').value = '';
-    await loadUsers(); toast(`Usuário ${result.username} criado.`, 'success');
+    const result = await api('/api/admin/users/create', {
+      method: 'POST', body: {
+        username: $('newUsername').value, full_name: $('newFullName').value, password: $('newPassword').value,
+        profile_id: $('newProfile').value, queue_ids: checkedQueues('newQueues'),
+      },
+    });
+    $('userForm').reset();
+    toggleNewUser(false);
+    await loadAdminData();
+    toast(`Usuário ${result.username} criado.`, 'success');
+  } catch (error) { $('userFormMessage').textContent = error.message; toast(error.message, 'error'); }
+});
+
+// Edição de usuário
+function openUserModal(userId) {
+  const user = state.adminUsers.find((u) => u.id === userId);
+  if (!user) return;
+  state.editingUserId = userId;
+  $('userModalTitle').textContent = `Editar ${user.full_name || user.username}`;
+  $('userModalInfo').textContent = `@${user.username}`;
+  $('editFullName').value = user.full_name || '';
+  renderProfileOptions('editProfile', user.profile_id || user.role, user.is_me);
+  $('editProfileCreate').classList.add('hidden');
+  $('editPassword').value = '';
+  $('editActive').checked = user.active;
+  $('editActiveLabel').textContent = user.active ? 'Ativa' : 'Desativada';
+  // A própria conta não pode perder o perfil de admin nem ser desativada.
+  $('editActive').disabled = user.is_me;
+  renderQueueChecks('editQueues', user.queues.map((q) => q.id));
+  $('userEditError').classList.add('hidden');
+  $('userModal').classList.remove('hidden');
+  $('editFullName').focus();
+}
+function closeUserModal() {
+  $('userModal').classList.add('hidden');
+  state.editingUserId = null;
+}
+$('editActive').addEventListener('change', () => { $('editActiveLabel').textContent = $('editActive').checked ? 'Ativa' : 'Desativada'; });
+$('userModalClose').addEventListener('click', closeUserModal);
+$('userModalCancel').addEventListener('click', closeUserModal);
+$('userModal').addEventListener('click', (event) => { if (event.target === $('userModal')) closeUserModal(); });
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !$('userModal').classList.contains('hidden')) closeUserModal(); });
+$('userEditForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const user = state.adminUsers.find((u) => u.id === state.editingUserId);
+  if (!user) return;
+  const body = { full_name: $('editFullName').value, queue_ids: checkedQueues('editQueues') };
+  body.profile_id = $('editProfile').value;
+  if (!user.is_me) body.active = $('editActive').checked;
+  if ($('editPassword').value) body.password = $('editPassword').value;
+  if (body.active === false && user.active && !confirm(`Desativar ${user.full_name || user.username}? A pessoa será desconectada e não conseguirá entrar até ser reativada.`)) return;
+  $('userEditSave').disabled = true;
+  try {
+    await api(`/api/admin/users/${encodeURIComponent(user.id)}`, { method: 'PATCH', body });
+    closeUserModal();
+    await loadAdminData();
+    toast('Usuário atualizado.', 'success');
+  } catch (error) {
+    $('userEditError').textContent = error.message;
+    $('userEditError').classList.remove('hidden');
+  } finally { $('userEditSave').disabled = false; }
+});
+
+// Filas
+function renderQueues() {
+  if (!state.adminQueues.length) {
+    $('queuesList').innerHTML = '<div class="knowledge-empty">Nenhuma fila cadastrada ainda.</div>';
+    return;
+  }
+  $('queuesList').innerHTML = state.adminQueues.map((q) => {
+    const members = state.adminUsers.filter((u) => u.queues.some((x) => x.id === q.id));
+    const names = members.map((u) => `<span class="queue-member ${u.online ? 'is-online' : ''}"><i></i>${escapeHtml(u.full_name || u.username)}</span>`).join('');
+    return `<div class="queue-row"><div class="queue-row-head"><b>${escapeHtml(q.name)}</b><span class="source-count">${q.member_count} participante${q.member_count === 1 ? '' : 's'}</span><span class="queue-actions"><button type="button" class="btn btn-quiet btn-mini" data-show-queue="${escapeHtml(q.id)}">Ver usuários</button><button type="button" class="btn btn-quiet btn-mini" data-rename-queue="${escapeHtml(q.id)}">Renomear</button><button type="button" class="btn btn-quiet btn-mini btn-danger-quiet" data-delete-queue="${escapeHtml(q.id)}">Excluir</button></span></div><div class="queue-members">${names || '<span class="muted">Ninguém nesta fila. Edite um usuário para incluí-lo.</span>'}</div></div>`;
+  }).join('');
+}
+$('queuesList').addEventListener('click', async (event) => {
+  const showBtn = event.target.closest('[data-show-queue]');
+  if (showBtn) {
+    $('userQueueFilter').value = showBtn.dataset.showQueue;
+    setAdminTab('users');
+    renderUsersTable();
+    return;
+  }
+  const renameBtn = event.target.closest('[data-rename-queue]');
+  const deleteBtn = event.target.closest('[data-delete-queue]');
+  const id = renameBtn?.dataset.renameQueue || deleteBtn?.dataset.deleteQueue;
+  const queue = state.adminQueues.find((q) => q.id === id);
+  if (!queue) return;
+  try {
+    if (renameBtn) {
+      const name = prompt('Novo nome da fila:', queue.name);
+      if (!name || name.trim() === queue.name) return;
+      await api(`/api/admin/queues/${encodeURIComponent(id)}`, { method: 'PUT', body: { name } });
+      toast('Fila renomeada.', 'success');
+    } else {
+      const warn = queue.member_count ? ` ${queue.member_count} usuário(s) deixarão de participar dela.` : '';
+      if (!confirm(`Excluir a fila "${queue.name}"?${warn}`)) return;
+      await api(`/api/admin/queues/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      toast('Fila excluída.', 'success');
+    }
+    await loadAdminData();
   } catch (error) { toast(error.message, 'error'); }
 });
-async function loadUsers() {
-  const data = await api('/api/admin/users');
-  $('usersList').innerHTML = data.items.map((user) => `<span class="user-chip">${escapeHtml(user.username)} · ${user.role === 'admin' ? 'Administrador' : 'Técnico'}</span>`).join('');
+$('queueForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('queueMessage').textContent = '';
+  try {
+    const result = await api('/api/admin/queues', { method: 'POST', body: { name: $('queueName').value } });
+    $('queueName').value = '';
+    await loadAdminData();
+    toast(`Fila ${result.name} criada.`, 'success');
+  } catch (error) { $('queueMessage').textContent = error.message; toast(error.message, 'error'); }
+});
+
+// ---- Base de procedimentos por módulo ----
+const KB_MODULE_ICONS = { 14: '🛠', 13: '👥', 2: '🧾', 1: '📊', 23: '🌐', 28: '🗂', 29: '💬', 0: '📁' };
+const kbState = { moduleId: null, moduleName: '', page: 1, q: '', modules: [], timer: null };
+function fmtCount(n) { return Number(n || 0).toLocaleString('pt-BR'); }
+function articleCardHtml(item) {
+  const url = safeHttpUrl(item.url);
+  const code = item.code ? `<span class="article-code">#${escapeHtml(item.code)}</span>` : '';
+  const module = item.module ? `<span class="module-tag">${escapeHtml(item.module)}</span>` : `<span class="article-source">${escapeHtml(item.source_name || '')}</span>`;
+  return `<article class="article-card"><div class="article-card-head"><b>${code}${escapeHtml(item.title)}</b>${module}</div>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Abrir na Central ↗</a>` : '<span class="article-source">Sem link cadastrado</span>'}</article>`;
 }
 async function loadKnowledgePage() {
   try {
-    const data = await api('/api/knowledge');
-    $('knowledgePageList').innerHTML = data.items.length ? data.items.map((item) => `<article class="article-card"><div class="article-card-head"><b>${escapeHtml(item.title)}</b><span class="article-source">${escapeHtml(item.source_name)}</span></div>${safeHttpUrl(item.url) ? `<a href="${escapeHtml(safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer">Abrir fonte ↗</a>` : '<span class="article-source">Sem link cadastrado</span>'}</article>`).join('') : '<div class="knowledge-empty">Ainda não existem artigos importados. Um administrador pode carregar um arquivo pela área de configurações.</div>';
+    const data = await api('/api/knowledge/modules');
+    kbState.modules = data.items;
+    $('kbTotal').textContent = `${fmtCount(data.total)} artigo${data.total === 1 ? '' : 's'}`;
+    $('kbModules').innerHTML = data.items.length ? data.items.map((m) => `<button type="button" class="kb-module-card" data-kb-module="${m.module_id}"><span class="kb-module-icon">${KB_MODULE_ICONS[m.module_id] || '📘'}</span><span class="kb-module-text"><small>${m.module_id ? 'MÓDULO' : 'SEM CLASSIFICAÇÃO'}</small><b>${m.module_id ? `Módulo ${escapeHtml(m.module)}` : escapeHtml(m.module)}</b><span>${fmtCount(m.count)} artigo${m.count === 1 ? '' : 's'}</span></span><span class="kb-module-arrow">›</span></button>`).join('') : '<div class="knowledge-empty">Ainda não existem artigos na base. Um administrador pode importar módulos da Central pelo Painel do Administrador › Base de procedimentos.</div>';
+    if (kbState.moduleId !== null || kbState.q) await loadKbArticles(); else showKbModules();
+  } catch (error) { $('kbModules').innerHTML = `<div class="knowledge-empty">${escapeHtml(error.message)}</div>`; }
+}
+function showKbModules() {
+  kbState.moduleId = null; kbState.q = ''; kbState.page = 1;
+  $('kbSearch').value = '';
+  $('kbSearch').placeholder = 'Pesquisar artigos em todos os módulos…';
+  $('kbModules').classList.remove('hidden');
+  $('kbModuleView').classList.add('hidden');
+}
+async function loadKbArticles() {
+  $('kbModules').classList.add('hidden');
+  $('kbModuleView').classList.remove('hidden');
+  const inModule = kbState.moduleId !== null;
+  $('kbModuleTitle').textContent = inModule ? (kbState.moduleId ? `Módulo ${kbState.moduleName}` : kbState.moduleName) : 'Resultados em todos os módulos';
+  $('kbSearch').placeholder = inModule ? `Pesquisar em ${kbState.moduleId ? `Módulo ${kbState.moduleName}` : kbState.moduleName}…` : 'Pesquisar artigos em todos os módulos…';
+  const params = new URLSearchParams({ page: String(kbState.page) });
+  if (inModule) params.set('module_id', String(kbState.moduleId));
+  if (kbState.q) params.set('q', kbState.q);
+  $('knowledgePageList').innerHTML = '<div class="loading-line">Carregando artigos…</div>';
+  try {
+    const data = await api(`/api/knowledge?${params}`);
+    const pages = Math.max(1, Math.ceil(data.total / data.per_page));
+    $('kbModuleCount').textContent = `${fmtCount(data.total)} artigo${data.total === 1 ? '' : 's'}${kbState.q ? ' encontrados' : ''}`;
+    $('knowledgePageList').innerHTML = data.items.length ? data.items.map(articleCardHtml).join('') : `<div class="knowledge-empty">${kbState.q ? 'Nenhum artigo encontrado para essa pesquisa.' : 'Nenhum artigo neste módulo.'}</div>`;
+    $('kbPager').classList.toggle('hidden', pages <= 1);
+    $('kbPageInfo').textContent = `Página ${kbState.page} de ${pages}`;
+    $('kbPrev').disabled = kbState.page <= 1;
+    $('kbNext').disabled = kbState.page >= pages;
   } catch (error) { $('knowledgePageList').innerHTML = `<div class="knowledge-empty">${escapeHtml(error.message)}</div>`; }
 }
+$('kbModules').addEventListener('click', (event) => {
+  const card = event.target.closest('[data-kb-module]');
+  if (!card) return;
+  const id = Number(card.dataset.kbModule);
+  const mod = kbState.modules.find((m) => m.module_id === id);
+  Object.assign(kbState, { moduleId: id, moduleName: mod ? mod.module : '', page: 1, q: '' });
+  $('kbSearch').value = '';
+  loadKbArticles();
+});
+$('kbBack').addEventListener('click', () => { showKbModules(); });
+$('kbPrev').addEventListener('click', () => { if (kbState.page > 1) { kbState.page -= 1; loadKbArticles(); } });
+$('kbNext').addEventListener('click', () => { kbState.page += 1; loadKbArticles(); });
+$('kbSearch').addEventListener('input', () => {
+  clearTimeout(kbState.timer);
+  kbState.timer = setTimeout(() => {
+    kbState.q = $('kbSearch').value.trim();
+    kbState.page = 1;
+    if (!kbState.q && kbState.moduleId === null) { showKbModules(); return; }
+    loadKbArticles();
+  }, 350);
+});
+
+// ---- Painel do admin: importar módulos da Central ----
+const centralModState = { items: [], running: null, timer: null };
+function centralModuleRowHtml(m) {
+  const running = centralModState.running === m.module_id;
+  const pct = m.total ? Math.min(100, Math.round((m.imported / m.total) * 100)) : 0;
+  let status = m.local_count ? `${fmtCount(m.local_count)} artigos na base` : 'Ainda não importado';
+  if (m.finished_at && m.status === 'done') status += ` · atualizado em ${new Date(m.finished_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}`;
+  const progress = running ? `<div class="central-progress"><i style="width:${pct}%"></i></div><small class="central-progress-text">Importando… ${fmtCount(m.imported)} de ${m.total ? fmtCount(m.total) : '?'} artigos</small>` : '';
+  const error = !running && m.status === 'error' && m.error ? `<small class="central-module-error">${escapeHtml(m.error)}</small>` : '';
+  const label = m.local_count ? 'Atualizar' : 'Importar';
+  const remove = m.local_count && !running ? `<button type="button" class="btn btn-quiet btn-mini btn-danger-quiet" data-central-remove="${m.module_id}">Remover</button>` : '';
+  return `<div class="central-module-row ${running ? 'is-running' : ''}"><span class="kb-module-icon">${KB_MODULE_ICONS[m.module_id] || '📘'}</span><div class="central-module-info"><b>Módulo ${escapeHtml(m.module)}</b><small>${status}</small>${progress}${error}</div><div class="central-module-actions">${remove}<button type="button" class="btn ${m.local_count ? 'btn-quiet' : 'btn-secondary'} btn-mini" data-central-import="${m.module_id}" ${centralModState.running !== null ? 'disabled' : ''}>${running ? 'Importando…' : label}</button></div></div>`;
+}
+function renderCentralModules() {
+  const shown = centralModState.items.filter((m) => m.featured || m.local_count || centralModState.running === m.module_id);
+  $('centralModulesList').innerHTML = shown.map(centralModuleRowHtml).join('');
+  const others = centralModState.items.filter((m) => !shown.includes(m));
+  $('centralOtherModule').innerHTML = others.length ? `<option value="">Outros módulos…</option>${others.map((m) => `<option value="${m.module_id}">${escapeHtml(m.module)}</option>`).join('')}` : '<option value="">Todos os módulos já aparecem acima</option>';
+  $('centralOtherImport').disabled = centralModState.running !== null || !others.length;
+  const current = centralModState.items.find((m) => m.module_id === centralModState.running);
+  $('centralModulesRunning').textContent = current ? `Importando Módulo ${current.module}…` : '';
+}
+async function loadCentralModules() {
+  clearTimeout(centralModState.timer);
+  try {
+    const wasRunning = centralModState.running;
+    const data = await api('/api/admin/central/modules');
+    centralModState.items = data.items;
+    centralModState.running = data.running;
+    renderCentralModules();
+    if (wasRunning !== null && data.running === null) {
+      const done = data.items.find((m) => m.module_id === wasRunning);
+      if (done?.status === 'done') toast(`Módulo ${done.module} importado: ${fmtCount(done.imported)} artigos.`, 'success');
+      else if (done?.status === 'error') toast(`Falha ao importar o módulo ${done.module}: ${done.error}`, 'error');
+      loadSettings();
+    }
+  } catch (error) { $('centralModulesList').innerHTML = `<div class="knowledge-empty">${escapeHtml(error.message)}</div>`; return; }
+  const visible = !$('adminView').classList.contains('hidden') && state.adminTab === 'knowledge';
+  if (centralModState.running !== null && visible) centralModState.timer = setTimeout(loadCentralModules, 2000);
+}
+async function startCentralImport(moduleId) {
+  const mod = centralModState.items.find((m) => m.module_id === moduleId);
+  if (!mod) return;
+  try {
+    await api(`/api/admin/central/modules/${moduleId}/import`, { method: 'POST' });
+    toast(`Importação do Módulo ${mod.module} iniciada. Pode continuar usando o site.`, 'success');
+  } catch (error) { toast(error.message, 'error'); }
+  await loadCentralModules();
+}
+$('centralModulesList').addEventListener('click', async (event) => {
+  const imp = event.target.closest('[data-central-import]');
+  if (imp) { startCentralImport(Number(imp.dataset.centralImport)); return; }
+  const rem = event.target.closest('[data-central-remove]');
+  if (!rem) return;
+  const mod = centralModState.items.find((m) => m.module_id === Number(rem.dataset.centralRemove));
+  if (!mod || !confirm(`Remover os ${fmtCount(mod.local_count)} artigos do Módulo ${mod.module} da base local? Eles podem ser importados de novo depois.`)) return;
+  try {
+    const result = await api(`/api/admin/central/modules/${mod.module_id}/docs`, { method: 'DELETE' });
+    toast(`${fmtCount(result.deleted)} artigos removidos.`, 'success');
+  } catch (error) { toast(error.message, 'error'); }
+  await loadCentralModules();
+  loadSettings();
+});
+$('centralOtherImport').addEventListener('click', () => {
+  const id = Number($('centralOtherModule').value);
+  if (id) startCentralImport(id);
+});
 
 Object.keys(AUDIO_SOURCES).forEach((source) => { audioPlayers[source] = createAudioPlayer(source); });
 

@@ -2,19 +2,25 @@
 from __future__ import annotations
 
 import base64
+import collections
+import contextvars
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager, contextmanager
 import functools
 import hashlib
 import hmac
+import html
 import json
+import logging
 import mimetypes
 import os
 import re
 import secrets
+import shutil
 import asyncio
 import sqlite3
 import threading
+import unicodedata
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -41,6 +47,18 @@ load_dotenv(BASE_DIR / ".env", override=False)
 
 DEFAULT_GROQ_MODEL = "whisper-large-v3-turbo"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+# Modelos reserva, usados quando o configurado está sobrecarregado ou sem
+# cota (ordem de preferência). Pode ser trocado por GEMINI_FALLBACK_MODELS.
+DEFAULT_GEMINI_FALLBACKS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3-flash-preview",
+)
+# Tempo máximo esperando um modelo antes de passar para o próximo.
+GEMINI_CALL_TIMEOUT = float(os.getenv("GEMINI_CALL_TIMEOUT", "75"))
+# Nível de raciocínio da análise, do SGD e da validação ("low" é mais rápido).
+AI_THINKING_LEVEL = os.getenv("AI_THINKING_LEVEL", "low").strip().lower() or None
 # Modelo de transcrição ao vivo (Live API, WebSocket).
 DEFAULT_GEMINI_LIVE_MODEL = "gemini-3.5-transcribe-live"
 GEMINI_LIVE_WS_URL = (
@@ -65,6 +83,10 @@ APP_ENV = os.getenv("APP_ENV", "development").lower()
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# Logs aparecem no terminal do uvicorn.
+log = logging.getLogger("uvicorn.error")
 
 
 def utc_now() -> str:
@@ -204,12 +226,111 @@ def _migration_5_central_links(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_6_user_admin(conn: sqlite3.Connection) -> None:
+    """Nome, situação (ativo), último acesso e filas de atendimento dos usuários."""
+    conn.execute(
+        "ALTER TABLE users ADD COLUMN full_name TEXT NOT NULL DEFAULT ''"
+    )
+    conn.execute(
+        "ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1"
+    )
+    conn.execute("ALTER TABLE users ADD COLUMN last_seen_at TEXT")
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS queues (
+            id TEXT PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL COLLATE NOCASE,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS user_queues (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            queue_id TEXT NOT NULL REFERENCES queues(id) ON DELETE CASCADE,
+            PRIMARY KEY (user_id, queue_id)
+        );
+        """
+    )
+
+
+def _migration_7_profiles(conn: sqlite3.Connection) -> None:
+    """Perfis de usuário personalizados; cada perfil tem um nível de acesso."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS profiles (
+            id TEXT PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL COLLATE NOCASE,
+            access TEXT NOT NULL CHECK (access IN ('admin', 'tecnico')),
+            builtin INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+    now = utc_now()
+    conn.executemany(
+        "INSERT OR IGNORE INTO profiles(id, name, access, builtin, created_at) "
+        "VALUES (?, ?, ?, 1, ?)",
+        [
+            ("tecnico", "Técnico", "tecnico", now),
+            ("admin", "Administrador", "admin", now),
+        ],
+    )
+    # users.role continua guardando o nível de acesso (admin/tecnico);
+    # profile_id guarda o perfil escolhido, que pode ser personalizado.
+    conn.execute("ALTER TABLE users ADD COLUMN profile_id TEXT")
+    conn.execute("UPDATE users SET profile_id = role")
+
+
+def _migration_8_central_live(conn: sqlite3.Connection) -> None:
+    """Artigos da Central encontrados durante o atendimento (prévia sem IA)."""
+    conn.execute(
+        "ALTER TABLE attendances ADD COLUMN central_live_json "
+        "TEXT NOT NULL DEFAULT '[]'"
+    )
+
+
+def _migration_9_knowledge_modules(conn: sqlite3.Connection) -> None:
+    """Módulo da Central de cada artigo + progresso das importações de módulo."""
+    conn.execute("ALTER TABLE knowledge_docs ADD COLUMN module TEXT")
+    conn.execute("ALTER TABLE knowledge_docs ADD COLUMN module_id INTEGER")
+    conn.execute("ALTER TABLE knowledge_docs ADD COLUMN code INTEGER")
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_knowledge_module
+            ON knowledge_docs(module_id);
+
+        CREATE TABLE IF NOT EXISTS central_module_imports (
+            module_id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            total INTEGER NOT NULL DEFAULT 0,
+            imported INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'idle',
+            error TEXT NOT NULL DEFAULT '',
+            started_at TEXT,
+            finished_at TEXT
+        );
+        """
+    )
+
+    for row in conn.execute("SELECT rowid, url FROM knowledge_docs").fetchall():
+        found = re.search(r"[?&]codigo=(\d{1,7})\b", row[1] or "")
+
+        if found:
+            conn.execute(
+                "UPDATE knowledge_docs SET code = ? WHERE rowid = ?",
+                (int(found.group(1)), row[0]),
+            )
+
+
 MIGRATIONS = [
     _migration_1_transcript_segments,
     _migration_2_knowledge_fts,
     _migration_3_audio_chunks,
     _migration_4_sgd_summary,
     _migration_5_central_links,
+    _migration_6_user_admin,
+    _migration_7_profiles,
+    _migration_8_central_live,
+    _migration_9_knowledge_modules,
 ]
 
 
@@ -358,7 +479,12 @@ def init_db() -> None:
 
             if existing:
                 conn.execute(
-                    "UPDATE users SET password_hash = ? WHERE username = ?",
+                    # O administrador do .env sempre volta ativo: é o acesso de recuperação.
+                    "UPDATE users SET password_hash = ?, role = 'admin', active = 1, "
+                    "profile_id = CASE WHEN profile_id IN "
+                    "(SELECT id FROM profiles WHERE access = 'admin') "
+                    "THEN profile_id ELSE 'admin' END "
+                    "WHERE username = ?",
                     (hash_password(password), username),
                 )
 
@@ -370,14 +496,15 @@ def init_db() -> None:
                 conn.execute(
                     """
                     INSERT INTO users(
-                        id, username, password_hash, role, created_at
+                        id, username, password_hash, role, profile_id, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(uuid.uuid4()),
                         username,
                         hash_password(password),
+                        "admin",
                         "admin",
                         utc_now(),
                     ),
@@ -659,10 +786,12 @@ def get_current_user(request: Request) -> dict[str, str]:
                 u.id,
                 u.username,
                 u.role,
+                p.name AS profile_name,
                 s.expires_at
             FROM web_sessions s
             JOIN users u ON u.id = s.user_id
-            WHERE s.token_hash = ?
+            LEFT JOIN profiles p ON p.id = u.profile_id
+            WHERE s.token_hash = ? AND u.active = 1
             """,
             (token_hash,),
         ).fetchone()
@@ -690,6 +819,7 @@ def get_current_user(request: Request) -> dict[str, str]:
         "id": row["id"],
         "username": row["username"],
         "role": row["role"],
+        "profile_name": row["profile_name"] or "",
     }
 
 
@@ -873,7 +1003,7 @@ def login(payload: LoginInput, request: Request):
             (username,),
         ).fetchone()
 
-    if not row or not verify_password(
+    if not row or not row["active"] or not verify_password(
         payload.password,
         row["password_hash"],
     ):
@@ -909,12 +1039,18 @@ def login(payload: LoginInput, request: Request):
             ),
         )
 
+        profile = conn.execute(
+            "SELECT name FROM profiles WHERE id = ?",
+            (row["profile_id"],),
+        ).fetchone()
+
     response = JSONResponse(
         {
             "user": {
                 "id": row["id"],
                 "username": row["username"],
                 "role": row["role"],
+                "profile_name": profile["name"] if profile else "",
             }
         }
     )
@@ -957,6 +1093,7 @@ def logout(request: Request):
             )
 
         if row:
+            presence_clear(row["user_id"])
             write_audit(row["user_id"], "logout")
 
     response = JSONResponse({"ok": True})
@@ -970,6 +1107,86 @@ def me(
     user: dict[str, str] = Depends(get_current_user),
 ):
     return {"user": user}
+
+
+# ============================================================
+# PRESENÇA (ONLINE / OFFLINE)
+# ============================================================
+# Cada aba aberta envia um sinal a cada 25 s. Ao fechar a aba, o navegador
+# avisa a saída; se o aviso se perder (queda, PC desligado), a aba deixa de
+# contar como online depois de PRESENCE_TIMEOUT segundos sem sinal.
+
+PRESENCE_TIMEOUT = 90
+_presence: dict[str, dict[str, float]] = {}
+_presence_saved: dict[str, float] = {}
+_presence_lock = threading.Lock()
+
+
+def presence_clear(user_id: str) -> None:
+    with _presence_lock:
+        _presence.pop(user_id, None)
+
+
+def presence_online(user_id: str) -> bool:
+    limit = time.monotonic() - PRESENCE_TIMEOUT
+
+    with _presence_lock:
+        tabs = _presence.get(user_id, {})
+
+        for tab_id in [t for t, seen in tabs.items() if seen < limit]:
+            tabs.pop(tab_id, None)
+
+        return bool(tabs)
+
+
+class PresenceInput(BaseModel):
+    tab_id: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    online: bool = True
+
+
+@app.post("/api/presence")
+def presence(
+    payload: PresenceInput,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    now = time.monotonic()
+    save_last_seen = False
+
+    with _presence_lock:
+        tabs = _presence.setdefault(user["id"], {})
+
+        if payload.online:
+            # Limite de abas por usuário, para não crescer sem controle.
+            if payload.tab_id not in tabs and len(tabs) >= 20:
+                tabs.pop(min(tabs, key=tabs.get), None)
+
+            tabs[payload.tab_id] = now
+        else:
+            tabs.pop(payload.tab_id, None)
+
+        # "Visto por último" vai para o banco no máximo uma vez por minuto.
+        if now - _presence_saved.get(user["id"], 0) >= 60 or not payload.online:
+            _presence_saved[user["id"]] = now
+            save_last_seen = True
+
+    if save_last_seen:
+        with db() as conn:
+            conn.execute(
+                "UPDATE users SET last_seen_at = ? WHERE id = ?",
+                (utc_now(), user["id"]),
+            )
+
+    if user["role"] == "admin":
+        # O menu do admin mostra quantas pessoas estão online agora.
+        with _presence_lock:
+            user_ids = list(_presence)
+
+        return {
+            "ok": True,
+            "online_count": sum(1 for uid in user_ids if presence_online(uid)),
+        }
+
+    return {"ok": True}
 
 
 # ============================================================
@@ -1589,6 +1806,9 @@ class AnalyzeInput(BaseModel):
         max_length=8000,
     )
 
+    # Gera também o registro SGD na mesma chamada ao Gemini.
+    with_sgd: bool = False
+
 
 class GenerateInput(BaseModel):
     mode: str = Field(
@@ -1831,7 +2051,15 @@ async def gemini_call(
     prompt: str,
     image_paths: list[Path] | None = None,
     extra_parts: list[dict[str, Any]] | None = None,
+    thinking: str | None = None,
+    label: str = "gemini",
+    timeout: float = GEMINI_CALL_TIMEOUT,
+    max_models: int | None = None,
 ) -> str:
+    """Chama o Gemini. Se o modelo configurado estiver sobrecarregado (503),
+    sem cota (429), indisponível ou demorar mais que `timeout`, tenta os
+    modelos reserva em sequência. thinking ("low", "medium") limita o
+    raciocínio interno do modelo."""
     api_key = await run_in_threadpool(
         effective_setting,
         "GEMINI_API_KEY",
@@ -1847,8 +2075,6 @@ async def gemini_call(
             ),
         )
 
-    model = gemini_model()
-
     parts = await run_in_threadpool(
         _gemini_parts,
         prompt,
@@ -1858,90 +2084,175 @@ async def gemini_call(
     if extra_parts:
         parts.extend(extra_parts)
 
+    chain = gemini_model_chain()[:max_models] if max_models else gemini_model_chain()
+    failures: list[str] = []
+    started = time.monotonic()
+
+    for index, model in enumerate(chain):
+        last = index == len(chain) - 1
+        attempt_started = time.monotonic()
+
+        try:
+            result = await _gemini_request(
+                api_key,
+                model,
+                parts,
+                thinking,
+                # O último modelo da fila recebe mais tempo antes de desistir.
+                timeout * 2 if last else timeout,
+            )
+        except _GeminiRetryable as exc:
+            failures.append(f"{model}: {exc}")
+            log.warning(
+                "Gemini %s: %s falhou em %.1f s (%s); %s",
+                label,
+                model,
+                time.monotonic() - attempt_started,
+                exc,
+                "sem mais modelos" if last else "tentando o próximo modelo",
+            )
+            continue
+
+        _gemini_used_model.set(model)
+        log.info(
+            "Gemini %s: %s respondeu em %.1f s (thinking=%s)",
+            label,
+            model,
+            time.monotonic() - started,
+            thinking or "padrão",
+        )
+        return result
+
+    raise HTTPException(
+        status_code=503,
+        detail=(
+            "O Gemini está sobrecarregado no momento e nenhum dos modelos "
+            "respondeu. Tente novamente em alguns instantes. "
+            f"({'; '.join(failures)[:600]})"
+        ),
+    )
+
+
+class _GeminiRetryable(Exception):
+    """Falha passageira ou do modelo: vale tentar outro modelo."""
+
+
+# Modelo que efetivamente respondeu à última chamada desta requisição.
+_gemini_used_model: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "gemini_used_model",
+    default="",
+)
+
+# Modelos que recusaram thinkingConfig: não envia de novo para eles.
+_thinking_unsupported: set[str] = set()
+
+
+def gemini_model_chain() -> list[str]:
+    """Modelo configurado primeiro; depois os reserva, sem repetir."""
+    configured = gemini_model()
+    reserves = [
+        name.strip()
+        for name in os.getenv(
+            "GEMINI_FALLBACK_MODELS",
+            ",".join(DEFAULT_GEMINI_FALLBACKS),
+        ).split(",")
+        if name.strip()
+    ]
+
+    return list(dict.fromkeys([configured, *reserves]))
+
+
+async def _gemini_request(
+    api_key: str,
+    model: str,
+    parts: list[dict[str, Any]],
+    thinking: str | None,
+    timeout: float,
+) -> str:
     url = (
         "https://generativelanguage.googleapis.com/"
         f"v1beta/models/{model}:generateContent"
     )
+    generation_config: dict[str, Any] = {
+        "temperature": 0.2,
+        "responseMimeType": "application/json",
+    }
 
-    try:
-        # A chave vai no cabeçalho, não na URL (URLs acabam em logs).
-        # Sobrecarga temporária do Gemini (429/500/503): tenta de novo
-        # após 2 s e 6 s antes de desistir.
-        for delay in (2, 6, None):
+    if thinking and model not in _thinking_unsupported:
+        generation_config["thinkingConfig"] = {"thinkingLevel": thinking}
+
+    # Uma nova tentativa rápida no mesmo modelo para picos de 1-2 s;
+    # depois disso, o próximo modelo da fila.
+    for delay in (1.5, None):
+        try:
+            # A chave vai no cabeçalho, não na URL (URLs acabam em logs).
             response = await get_http_client().post(
                 url,
                 headers={"x-goog-api-key": api_key},
                 json={
-                    "contents": [
-                        {
-                            "role": "user",
-                            "parts": parts,
-                        }
-                    ],
-                    "generationConfig": {
-                        "temperature": 0.2,
-                        "responseMimeType": "application/json",
-                    },
+                    "contents": [{"role": "user", "parts": parts}],
+                    "generationConfig": generation_config,
                 },
+                timeout=timeout,
             )
+        except httpx.TimeoutException:
+            raise _GeminiRetryable(f"sem resposta em {timeout:.0f} s")
+        except httpx.HTTPError as exc:
+            raise _GeminiRetryable(f"falha de conexão: {str(exc)[:120]}")
 
-            if response.status_code not in (429, 500, 503) or delay is None:
-                break
+        # Modelo que não aceita o nível de raciocínio: repete sem ele.
+        if (
+            response.status_code == 400
+            and "thinkingConfig" in generation_config
+            and "thinking" in response.text.lower()
+        ):
+            _thinking_unsupported.add(model)
+            generation_config.pop("thinkingConfig")
+            continue
 
+        if response.status_code in (429, 500, 502, 503, 504) and delay:
             await asyncio.sleep(delay)
+            continue
 
-        if response.status_code >= 400:
-            raise HTTPException(
-                status_code=502,
-                detail=(
-                    f"Erro da API Gemini ({response.status_code}): "
-                    f"{response.text[:700]}"
-                ),
-            )
+        break
 
-        body = response.json()
+    status = response.status_code
 
-        candidates = body.get("candidates") or []
+    if status in (429, 500, 502, 503, 504, 404):
+        # Sobrecarga, cota esgotada ou modelo inexistente para esta chave.
+        raise _GeminiRetryable(f"HTTP {status}")
 
-        if not candidates:
-            feedback = body.get(
-                "promptFeedback",
-                {},
-            )
-
-            raise HTTPException(
-                status_code=502,
-                detail=(
-                    "O Gemini não retornou uma resposta válida. "
-                    f"Detalhes: {str(feedback)[:500]}"
-                ),
-            )
-
-        content = candidates[0].get("content") or {}
-        response_parts = content.get("parts") or []
-
-        result = "".join(
-            part.get("text", "")
-            for part in response_parts
-            if isinstance(part, dict)
+    if status >= 400:
+        # Chave inválida, pedido malformado etc.: outro modelo não resolve.
+        raise HTTPException(
+            status_code=502,
+            detail=f"Erro da API Gemini ({status}): {response.text[:700]}",
         )
 
-        if not result.strip():
-            raise HTTPException(
-                status_code=502,
-                detail="O Gemini retornou uma resposta vazia.",
-            )
+    body = response.json()
+    candidates = body.get("candidates") or []
 
-        return result
-
-    except httpx.HTTPError as exc:
+    if not candidates:
+        feedback = body.get("promptFeedback", {})
         raise HTTPException(
             status_code=502,
             detail=(
-                "Falha ao acessar o Gemini: "
-                f"{str(exc)[:300]}"
+                "O Gemini não retornou uma resposta válida. "
+                f"Detalhes: {str(feedback)[:500]}"
             ),
         )
+
+    content = candidates[0].get("content") or {}
+    result = "".join(
+        part.get("text", "")
+        for part in content.get("parts") or []
+        if isinstance(part, dict)
+    )
+
+    if not result.strip():
+        raise _GeminiRetryable("resposta vazia")
+
+    return result
 
 
 def extract_json(
@@ -2308,7 +2619,7 @@ REGRAS:
 """
 
         try:
-            raw = await gemini_call(prompt, extra_parts=parts)
+            raw = await gemini_call(prompt, extra_parts=parts, label="transcrição")
         except HTTPException as exc:
             await run_in_threadpool(
                 write_audit,
@@ -2436,10 +2747,37 @@ async def analyze_attendance(
         linked_central_docs,
         _attendance_links(attendance),
     )
-    linked_ids = {doc["id"] for doc in linked}
-    candidates = linked + [
-        doc for doc in candidates if doc["id"] not in linked_ids
-    ]
+    # Busca automática na Central de Soluções (artigos oficiais).
+    central_terms: list[str] = []
+    central_found: list[dict[str, Any]] = []
+    central_warning = ""
+
+    if await run_in_threadpool(central_auto_search_enabled):
+        central_terms, central_found, central_warning = await central_candidates(
+            transcript,
+            payload.notes,
+            safe_json(attendance["central_live_json"], []),
+        )
+
+    # Ordem: informados pelo técnico, Central, base local (sem repetir).
+    merged: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
+
+    for doc in [*linked, *central_found, *candidates]:
+        url = doc.get("url") or ""
+
+        if doc["id"] in seen_ids or (url and url in seen_urls):
+            continue
+
+        seen_ids.add(doc["id"])
+
+        if url:
+            seen_urls.add(url)
+
+        merged.append(doc)
+
+    candidates = merged[:40]
 
     def _list_frames() -> list[Path]:
         folder = attendance_dir(attendance_id) / "frames"
@@ -2474,9 +2812,13 @@ REGRAS:
 - Diferencie claramente o que foi dito do que é visível nas imagens.
 - As imagens são quadros amostrados, não um vídeo contínuo.
 - Se uma ação não estiver comprovada, escreva 'não confirmado'.
-- Os artigos da base local abaixo são referências reais importadas.
-- Não afirme que são da Central oficial se a origem não estiver indicada.
+- Os artigos abaixo são referências reais. Os que têm
+  "origem": "Central de Soluções" são artigos oficiais encontrados pela
+  pesquisa automática na Central: selecione o(s) que corresponde(m) ao
+  problema relatado e ao que foi feito no atendimento.
+- Não afirme que um artigo é da Central oficial se a origem não estiver indicada.
 - Faça correspondência semântica pelo significado do problema.
+- Prefira 1 a 3 artigos realmente compatíveis a uma lista longa.
 - Selecione somente IDs de artigos que realmente ajudem.
 - Artigos com "informado_pelo_tecnico": true foram usados no atendimento:
   inclua-os sempre em artigos_relevantes.
@@ -2489,16 +2831,39 @@ TRANSCRIÇÃO SEPARADA POR FONTE:
 NOTAS ADICIONAIS DO TÉCNICO:
 {payload.notes or '(nenhuma)'}
 
-ARTIGOS CANDIDATOS DA BASE LOCAL:
+ARTIGOS CANDIDATOS (CENTRAL DE SOLUÇÕES E BASE LOCAL):
 {json.dumps(candidates, ensure_ascii=False)}
+"""
+
+    if payload.with_sgd:
+        # Uma chamada só: análise + registro SGD.
+        prompt += f"""
+
+ALÉM DAS CHAVES ACIMA, inclua no mesmo JSON a chave "sgd": um objeto com
+as chaves 'modulo', 'assunto', 'duvida' e 'registro', seguindo as regras
+abaixo. Para o registro, os "ARTIGOS OFICIAIS DA CENTRAL CORRESPONDENTES"
+são os artigos que você selecionou em artigos_relevantes com relevância
+de 0.6 ou mais (use o texto deles na lista de candidatos acima).
+
+--- REGRAS DO OBJETO "sgd" ---
+{sgd_instructions(LENGTH_INSTRUCTIONS["normal"])}
+--- FIM DAS REGRAS DO OBJETO "sgd" ---
+
+IMPORTANTE: responda com UM único JSON contendo as chaves da análise e a
+chave "sgd". Onde as regras acima dizem "Retorne SOMENTE JSON com as chaves
+'modulo', 'assunto', 'duvida' e 'registro'", isso descreve o conteúdo do
+objeto "sgd".
 """
 
     raw = await gemini_call(
         prompt,
         frames,
+        thinking=AI_THINKING_LEVEL,
+        label="análise + SGD" if payload.with_sgd else "análise",
     )
 
     analysis = extract_json(raw)
+    sgd_data = analysis.pop("sgd", None) if isinstance(analysis, dict) else None
 
     candidate_map = {
         item["id"]: item
@@ -2592,14 +2957,38 @@ ARTIGOS CANDIDATOS DA BASE LOCAL:
 
     await run_in_threadpool(_persist_analysis)
 
+    sgd_result = None
+    sgd_error = ""
+
+    if payload.with_sgd:
+        if isinstance(sgd_data, dict) and sgd_data.get("registro"):
+            try:
+                sgd_result = await run_in_threadpool(
+                    save_generated_sgd,
+                    attendance_id,
+                    user,
+                    sgd_data,
+                    "Geração automática ao encerrar",
+                    "mode=auto",
+                )
+            except HTTPException as exc:
+                sgd_error = str(exc.detail)
+        else:
+            sgd_error = "A análise não trouxe o registro SGD; clique em Gerar registro SGD."
+
     return {
+        "sgd": sgd_result,
+        "sgd_error": sgd_error,
         "analysis": analysis,
         "articles": selected_articles,
         "frames_used": min(len(frames), 12),
-        "model": await run_in_threadpool(gemini_model),
+        "model": _gemini_used_model.get() or await run_in_threadpool(gemini_model),
         "segments": segments,
         "gemini_transcribed_chunks": fallback["chunks"],
         "transcription_warning": fallback["error"],
+        "central_terms": central_terms,
+        "central_found": len(central_found),
+        "central_warning": central_warning,
     }
 
 
@@ -2607,48 +2996,25 @@ ARTIGOS CANDIDATOS DA BASE LOCAL:
 # GERAÇÃO DE SGD
 # ============================================================
 
-@app.post("/api/attendances/{attendance_id}/generate")
-async def generate_sgd(
-    attendance_id: str,
-    payload: GenerateInput,
-    user: dict[str, str] = Depends(get_current_user),
-):
-    row = await run_in_threadpool(attendance_row, attendance_id, user)
-    segments = await run_in_threadpool(load_segments, attendance_id)
+LENGTH_INSTRUCTIONS = {
+    "normal": (
+        "Use tamanho moderado, objetivo e suficiente "
+        "para o histórico técnico."
+    ),
+    "short": (
+        "Produza a versão mais curta possível sem remover "
+        "fatos técnicos essenciais."
+    ),
+    "didactic": (
+        "Produza uma versão mais explicativa, com passos "
+        "claros, mas sem redundância."
+    ),
+}
 
-    analysis = safe_json(
-        row["analysis_json"],
-        {},
-    )
 
-    articles = safe_json(
-        row["central_json"],
-        [],
-    )
-
-    transcript = transcript_as_text(segments)
-
-    linked = await run_in_threadpool(
-        linked_central_docs,
-        _attendance_links(row),
-    )
-
-    length_instruction = {
-        "normal": (
-            "Use tamanho moderado, objetivo e suficiente "
-            "para o histórico técnico."
-        ),
-        "short": (
-            "Produza a versão mais curta possível sem remover "
-            "fatos técnicos essenciais."
-        ),
-        "didactic": (
-            "Produza uma versão mais explicativa, com passos "
-            "claros, mas sem redundância."
-        ),
-    }[payload.mode]
-
-    prompt = f"""
+def sgd_instructions(length_instruction: str) -> str:
+    """Regras do registro SGD (usadas na geração e na análise combinada)."""
+    return f"""
 Gere um registro para o SGD em português brasileiro,
 linguagem técnica, profissional e objetiva.
 
@@ -2688,12 +3054,175 @@ REGRAS OBRIGATÓRIAS:
   um artigo foi seguido, descreva o PROCEDIMENTO EXECUTADO com os nomes
   exatos de menus, botões e campos do artigo (ex.: "Controle > Permissões >
   Usuários"), sem incluir passos que a transcrição contradiga.
+- ARTIGOS OFICIAIS DA CENTRAL CORRESPONDENTES trazem o passo a passo
+  oficial do problema. Use-os assim:
+  * No PROCEDIMENTO EXECUTADO, descreva o que o técnico fez usando os nomes
+    exatos de menus, botões e campos do artigo, mas SOMENTE os passos que a
+    transcrição, a tela ou as notas confirmam que foram feitos.
+  * Passos do artigo que não foram feitos no atendimento vão em
+    ORIENTAÇÕES AO CLIENTE (como orientação), nunca como executados.
+  * Se o atendimento não tiver relação real com o artigo, ignore-o.
 - Termine o registro com uma linha "Referência: <url>" para cada artigo
-  informado pelo técnico.
+  informado pelo técnico e para o artigo oficial da Central efetivamente
+  usado como base (no máximo 2 referências).
 - Não repita conversa informal.
 - Não exponha dados pessoais desnecessários.
 - {length_instruction}
 
+"""
+
+
+def save_generated_sgd(
+    attendance_id: str,
+    user: dict[str, str],
+    generated: Any,
+    version_label: str,
+    audit_detail: str,
+) -> dict[str, str]:
+    """Grava o SGD gerado (texto, módulo, assunto, dúvida e versão)."""
+    raw = generated if isinstance(generated, str) else ""
+    data = extract_json(generated) if isinstance(generated, str) else generated
+    data = data if isinstance(data, dict) else {}
+
+    register = str(
+        data.get("registro")
+        or data.get("resposta_textual")
+        or raw
+    ).strip()
+    module = str(data.get("modulo") or "").strip()[:60] or "Geral"
+    subject = str(data.get("assunto") or "").strip()[:200]
+    question = str(data.get("duvida") or "").strip()[:2000]
+
+    if not register:
+        raise HTTPException(
+            status_code=502,
+            detail="O Gemini não devolveu o texto do registro SGD.",
+        )
+
+    with db() as conn:
+        conn.execute(
+            """
+            UPDATE attendances
+            SET sgd_text = ?, sgd_module = ?, sgd_subject = ?, sgd_question = ?
+            WHERE id = ?
+            """,
+            (register, module, subject, question, attendance_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO sgd_versions(
+                id, attendance_id, user_id, content, label, created_at
+            )
+            VALUES(?,?,?,?,?,?)
+            """,
+            (
+                str(uuid.uuid4()),
+                attendance_id,
+                user["id"],
+                register,
+                version_label,
+                utc_now(),
+            ),
+        )
+
+    write_audit(user["id"], "sgd_generated", attendance_id, audit_detail)
+
+    return {
+        "registro": register,
+        "modulo": module,
+        "assunto": subject,
+        "duvida": question,
+    }
+
+
+@app.post("/api/attendances/{attendance_id}/generate")
+async def generate_sgd(
+    attendance_id: str,
+    payload: GenerateInput,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    row = await run_in_threadpool(attendance_row, attendance_id, user)
+    segments = await run_in_threadpool(load_segments, attendance_id)
+
+    analysis = safe_json(
+        row["analysis_json"],
+        {},
+    )
+
+    articles = safe_json(
+        row["central_json"],
+        [],
+    )
+
+    transcript = transcript_as_text(segments)
+
+    linked = await run_in_threadpool(
+        linked_central_docs,
+        _attendance_links(row),
+    )
+
+    # Passo a passo completo dos artigos que a análise apontou como
+    # correspondentes (até 2), para o SGD usar os nomes exatos de menus.
+    def _relevance(item: dict[str, Any]) -> float:
+        try:
+            return float(item.get("relevance", 0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    linked_ids = {doc["id"] for doc in linked}
+    matching = sorted(
+        (
+            item for item in articles
+            if isinstance(item, dict)
+            and item.get("id") not in linked_ids
+            and _relevance(item) >= 0.6
+        ),
+        key=_relevance,
+        reverse=True,
+    )[:2]
+    full_docs = await run_in_threadpool(
+        knowledge_docs_by_ids,
+        [item["id"] for item in matching],
+    )
+    official = [
+        {
+            "title": full_docs[item["id"]]["title"],
+            "url": full_docs[item["id"]]["url"],
+            "relevancia": _relevance(item),
+            "por_que_corresponde": item.get("match_reason", ""),
+            "passo_a_passo": full_docs[item["id"]]["body"][:6000],
+        }
+        for item in matching
+        if item["id"] in full_docs
+    ]
+
+    if (
+        not official
+        and not linked
+        and not articles
+        and await run_in_threadpool(central_auto_search_enabled)
+    ):
+        # Sem análise (ex.: o Gemini falhou nela): procura na Central pelas
+        # palavras-chave da transcrição e oferece os 2 primeiros artigos.
+        terms = local_central_terms(f"{transcript}\n{payload.notes or row['notes']}")
+        found, _ = await search_and_store(terms[:2], per_term=3)
+        official = [
+            {
+                "title": article["title"],
+                "url": article["url"],
+                "relevancia": "não avaliada (busca por palavras-chave)",
+                "por_que_corresponde": (
+                    "Encontrado pela busca automática por palavras-chave. "
+                    "Use SOMENTE se corresponder ao problema do atendimento."
+                ),
+                "passo_a_passo": article["body"][:6000],
+            }
+            for article in found[:2]
+        ]
+
+    length_instruction = LENGTH_INSTRUCTIONS[payload.mode]
+
+    prompt = sgd_instructions(length_instruction) + f"""
 TRANSCRIÇÃO:
 {transcript or '(sem transcrição automática)'}
 
@@ -2703,80 +3232,36 @@ ANÁLISE CONTEXTUAL E VISUAL:
 ARTIGOS DA CENTRAL INFORMADOS PELO TÉCNICO (usados no atendimento):
 {json.dumps(linked, ensure_ascii=False) if linked else '(nenhum)'}
 
-ARTIGOS RELACIONADOS ENCONTRADOS NA BASE IMPORTADA:
+ARTIGOS OFICIAIS DA CENTRAL CORRESPONDENTES AO ATENDIMENTO:
+{json.dumps(official, ensure_ascii=False) if official else '(nenhum)'}
+
+OUTROS ARTIGOS RELACIONADOS (resumo):
 {json.dumps(articles, ensure_ascii=False)}
 
 NOTAS DO TÉCNICO:
 {payload.notes or row['notes'] or '(nenhuma)'}
 """
 
-    raw = await gemini_call(prompt)
+    raw = await gemini_call(prompt, thinking=AI_THINKING_LEVEL, label="geração SGD")
 
-    generated = extract_json(raw)
-
-    register = str(
-        generated.get("registro")
-        or generated.get("resposta_textual")
-        or raw
-    ).strip()
-
-    module = str(generated.get("modulo") or "").strip()[:60] or "Geral"
-    subject = str(generated.get("assunto") or "").strip()[:200]
-    question = str(generated.get("duvida") or "").strip()[:2000]
-
-    def _persist_register() -> None:
-        with db() as conn:
-            conn.execute(
-                """
-                UPDATE attendances
-                SET sgd_text = ?,
-                    sgd_module = ?,
-                    sgd_subject = ?,
-                    sgd_question = ?
-                WHERE id = ?
-                """,
-                (
-                    register,
-                    module,
-                    subject,
-                    question,
-                    attendance_id,
-                ),
-            )
-
-            conn.execute(
-                """
-                INSERT INTO sgd_versions(
-                    id, attendance_id, user_id,
-                    content, label, created_at
-                )
-                VALUES(?,?,?,?,?,?)
-                """,
-                (
-                    str(uuid.uuid4()),
-                    attendance_id,
-                    user["id"],
-                    register,
-                    f"Geração ({payload.mode})",
-                    utc_now(),
-                ),
-            )
-
-        write_audit(
-            user["id"],
-            "sgd_generated",
-            attendance_id,
-            f"mode={payload.mode}",
-        )
-
-    await run_in_threadpool(_persist_register)
+    saved = await run_in_threadpool(
+        save_generated_sgd,
+        attendance_id,
+        user,
+        raw,
+        f"Geração ({payload.mode})",
+        f"mode={payload.mode}",
+    )
+    register, module, subject, question = (
+        saved["registro"], saved["modulo"], saved["assunto"], saved["duvida"]
+    )
 
     return {
         "registro": register,
         "modulo": module,
         "assunto": subject,
         "duvida": question,
-        "model": await run_in_threadpool(gemini_model),
+        "model": _gemini_used_model.get() or await run_in_threadpool(gemini_model),
     }
 
 
@@ -2823,7 +3308,7 @@ TRANSCRIÇÃO:
 {transcript_as_text(segments)}
 """
 
-    raw = await gemini_call(prompt)
+    raw = await gemini_call(prompt, thinking=AI_THINKING_LEVEL, label="validação")
 
     validation = extract_json(raw)
 
@@ -2882,12 +3367,116 @@ def list_attendances(
                 (user["id"],),
             ).fetchall()
 
+        if user["role"] == "admin":
+            total = conn.execute("SELECT COUNT(*) FROM attendances").fetchone()[0]
+        else:
+            total = conn.execute(
+                "SELECT COUNT(*) FROM attendances WHERE user_id = ?",
+                (user["id"],),
+            ).fetchone()[0]
+
     return {
         "items": [
             dict(row)
             for row in rows
-        ]
+        ],
+        "total": total,
     }
+
+
+@app.delete("/api/attendances/{attendance_id}")
+def delete_attendance(
+    attendance_id: str,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    # Técnico exclui os próprios atendimentos; administrador, qualquer um.
+    row = attendance_row(attendance_id, user)
+    _delete_attendances([row], user)
+
+    return {"ok": True}
+
+
+def _delete_attendances(rows: list[sqlite3.Row], user: dict[str, str]) -> None:
+    """Apaga os atendimentos do banco e seus arquivos (gravações e quadros)."""
+    ids = [row["id"] for row in rows]
+
+    with db() as conn:
+        # Transcrição, trechos de áudio e versões do SGD saem em cascata.
+        conn.executemany(
+            "DELETE FROM attendances WHERE id = ?",
+            [(attendance_id,) for attendance_id in ids],
+        )
+
+    for row in rows:
+        folder = (STORAGE_DIR / row["id"]).resolve()
+
+        if folder.parent == STORAGE_DIR and folder.is_dir():
+            shutil.rmtree(folder, ignore_errors=True)
+
+        _transcription_locks.pop(row["id"], None)
+
+        write_audit(
+            user["id"],
+            "attendance_deleted",
+            attendance_id=row["id"],
+            detail=f"iniciado em {row['started_at']}",
+        )
+
+
+class BulkDeleteInput(BaseModel):
+    # Lista de ids, ou all=True para apagar todos os que o usuário pode ver.
+    ids: list[str] = Field(default_factory=list, max_length=1000)
+    all: bool = False
+    # Atendimentos que não devem ser apagados (ex.: o que está sendo gravado).
+    exclude_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
+@app.post("/api/attendances/bulk-delete")
+def bulk_delete_attendances(
+    payload: BulkDeleteInput,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    if not payload.all and not payload.ids:
+        raise HTTPException(
+            status_code=400,
+            detail="Selecione pelo menos um atendimento.",
+        )
+
+    # Técnico só alcança os próprios atendimentos; administrador, os de todos.
+    scope = "" if user["role"] == "admin" else " AND user_id = ?"
+    scope_args: list[Any] = [] if user["role"] == "admin" else [user["id"]]
+
+    with db() as conn:
+        if payload.all:
+            rows = conn.execute(
+                f"SELECT id, started_at FROM attendances WHERE 1 = 1{scope}",
+                scope_args,
+            ).fetchall()
+        else:
+            unique = list(dict.fromkeys(payload.ids))
+            marks = ",".join("?" for _ in unique)
+            rows = conn.execute(
+                f"SELECT id, started_at FROM attendances "
+                f"WHERE id IN ({marks}){scope}",
+                [*unique, *scope_args],
+            ).fetchall()
+
+            if len(rows) != len(unique):
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "Algum dos atendimentos selecionados não existe mais "
+                        "ou não pertence a você. Atualize o histórico."
+                    ),
+                )
+
+    excluded = set(payload.exclude_ids)
+    rows = [row for row in rows if row["id"] not in excluded]
+
+    if rows:
+        _delete_attendances(rows, user)
+
+    return {"ok": True, "deleted": len(rows)}
 
 
 @app.get("/api/attendances/{attendance_id}")
@@ -2996,6 +3585,7 @@ def get_settings(
             DEFAULT_CENTRAL_URL,
         ),
         "knowledge_count": knowledge_count(),
+        "central_auto_search": central_auto_search_enabled(),
         "keys_source": (
             "variáveis de ambiente"
             if (
@@ -3159,6 +3749,9 @@ class SettingsInput(BaseModel):
         max_length=500,
     )
 
+    # None mantém o valor atual (compatível com clientes antigos).
+    central_auto_search: bool | None = None
+
 
 @app.post("/api/admin/settings")
 async def save_settings(
@@ -3233,6 +3826,12 @@ def _save_settings(
         setting_set(
             "CENTRAL_URL",
             payload.central_url.strip(),
+        )
+
+    if payload.central_auto_search is not None:
+        setting_set(
+            "CENTRAL_AUTO_SEARCH",
+            "1" if payload.central_auto_search else "0",
         )
 
     write_audit(
@@ -3432,6 +4031,42 @@ CENTRAL_ARTICLE_URL = (
 )
 CENTRAL_SOURCE_NAME = "Central de Soluções"
 
+# Módulos da Central de Soluções (id usado no filtro da busca → nome).
+CENTRAL_MODULES: dict[int, str] = {
+    14: "Utilitários",
+    13: "Folha",
+    2: "Escrita",
+    1: "Contabilidade",
+    23: "Portal do Cliente",
+    28: "Domínio Processos",
+    29: "Domínio Messenger",
+    41: "Contabilidade Digital",
+    30: "Conta Digital",
+    42: "Domínio Benefícios",
+    44: "Domínio Cobranças",
+    46: "Busca Convenções",
+    25: "Área Técnica",
+    3: "Honorários",
+    26: "Importação Padrão",
+    24: "Domínio Custos",
+    27: "Portal do Empregado",
+    5: "Patrimônio",
+    12: "Processos",
+    4: "Atualizar",
+    8: "LALUR",
+    10: "Registro",
+    7: "Administrar",
+    6: "Protocolo",
+    9: "Auditoria",
+    18: "Conteúdo",
+    22: "Kolossus Auditor",
+    19: "Busca NF-e",
+    21: "Backup",
+    17: "Geral",
+}
+# Módulos destacados no painel (os demais ficam em "Outros módulos").
+CENTRAL_FEATURED_MODULES = [14, 13, 2, 1, 23, 28, 29]
+
 
 def central_codes(text_value: str, limit: int = 30) -> list[int]:
     """Códigos de artigos em links da Central (outros sites são ignorados)."""
@@ -3580,49 +4215,598 @@ async def fetch_central_article(code: int) -> dict[str, Any]:
     return {**article, "url": url, "code": code}
 
 
+def _upsert_central_doc(conn: sqlite3.Connection, article: dict[str, Any]) -> str:
+    module = article.get("module") or None
+    module_id = article.get("module_id")
+    code = article.get("code")
+    existing = conn.execute(
+        "SELECT id FROM knowledge_docs WHERE url = ?",
+        (article["url"],),
+    ).fetchone()
+
+    if existing:
+        # Mantém o módulo já conhecido quando a origem não informa
+        # (ex.: artigo lido direto pela página da solução).
+        conn.execute(
+            """
+            UPDATE knowledge_docs
+            SET title = ?, body = ?, source_name = ?, created_at = ?,
+                module = COALESCE(?, module),
+                module_id = COALESCE(?, module_id),
+                code = COALESCE(?, code)
+            WHERE id = ?
+            """,
+            (
+                article["title"],
+                article["body"][:100000],
+                CENTRAL_SOURCE_NAME,
+                utc_now(),
+                module,
+                module_id,
+                code,
+                existing["id"],
+            ),
+        )
+        return str(existing["id"])
+
+    doc_id = str(uuid.uuid4())
+    conn.execute(
+        """
+        INSERT INTO knowledge_docs(
+            id, title, body, url, source_name, created_at,
+            module, module_id, code
+        )
+        VALUES(?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            doc_id,
+            article["title"],
+            article["body"][:100000],
+            article["url"],
+            CENTRAL_SOURCE_NAME,
+            utc_now(),
+            module,
+            module_id,
+            code,
+        ),
+    )
+    return doc_id
+
+
 def upsert_central_doc(article: dict[str, Any]) -> str:
     """Grava (ou atualiza) o artigo na base local. Retorna o id."""
     with db() as conn:
-        existing = conn.execute(
-            "SELECT id FROM knowledge_docs WHERE url = ?",
-            (article["url"],),
-        ).fetchone()
+        return _upsert_central_doc(conn, article)
 
-        if existing:
-            conn.execute(
-                """
-                UPDATE knowledge_docs
-                SET title = ?, body = ?, source_name = ?, created_at = ?
-                WHERE id = ?
-                """,
-                (
-                    article["title"],
-                    article["body"][:100000],
-                    CENTRAL_SOURCE_NAME,
-                    utc_now(),
-                    existing["id"],
-                ),
-            )
-            return str(existing["id"])
 
-        doc_id = str(uuid.uuid4())
-        conn.execute(
-            """
-            INSERT INTO knowledge_docs(
-                id, title, body, url, source_name, created_at
-            )
-            VALUES(?,?,?,?,?,?)
-            """,
-            (
-                doc_id,
-                article["title"],
-                article["body"][:100000],
-                article["url"],
-                CENTRAL_SOURCE_NAME,
-                utc_now(),
-            ),
+def upsert_central_docs(articles: list[dict[str, Any]]) -> int:
+    """Grava uma página inteira de artigos numa única transação."""
+    with db() as conn:
+        for article in articles:
+            _upsert_central_doc(conn, article)
+
+    return len(articles)
+
+
+# ------------------------------------------------------------
+# Busca automática na Central (mesma pesquisa da caixa
+# "Qual sua dúvida?" do site). Os resultados já trazem o texto
+# completo de cada solução.
+# ------------------------------------------------------------
+
+CENTRAL_SEARCH_URL = f"https://{CENTRAL_HOST}/central/faces/JSFInvoke.html"
+CENTRAL_SEARCH_TTL = 3600
+_central_search_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+
+def central_auto_search_enabled() -> bool:
+    return setting_get("CENTRAL_AUTO_SEARCH", "1") != "0"
+
+
+def _first(value: Any) -> Any:
+    if isinstance(value, list):
+        return value[0] if value else None
+    return value
+
+
+def _plain_text(value: Any) -> str:
+    parts = value if isinstance(value, list) else [value]
+    text_value = " ".join(str(part) for part in parts if part)
+    text_value = re.sub(r"<[^>]+>", " ", text_value)
+    return re.sub(r"\s+", " ", html.unescape(text_value)).strip()
+
+
+def parse_central_search(payload: str) -> list[dict[str, Any]]:
+    """Converte a resposta XML/JSON (formato Solr) em artigos."""
+    return parse_central_response(payload)[0]
+
+
+def parse_central_response(payload: str) -> tuple[list[dict[str, Any]], int]:
+    """Artigos da resposta + total de resultados (numFound)."""
+    match = re.search(r"<value>(.*)</value>", payload, re.S)
+
+    if not match:
+        raise ValueError(payload.strip()[:200] or "resposta vazia")
+
+    raw = match.group(1).strip()
+
+    if raw.startswith("<![CDATA["):
+        raw = raw[9:]
+        raw = raw[:-3] if raw.endswith("]]>") else raw
+    else:
+        raw = html.unescape(raw)
+
+    data = json.loads(raw)
+    response_data = data.get("response") or {}
+    docs = response_data.get("docs") or []
+    total = int(response_data.get("numFound") or 0)
+    articles = []
+
+    for doc in docs:
+        code = _first(doc.get("idSolucaoIntSGD"))
+
+        if code is None:
+            found = re.match(r"#(\d+)", str(doc.get("id", "")))
+            code = found.group(1) if found else None
+
+        try:
+            code = int(code)
+        except (TypeError, ValueError):
+            continue
+
+        title = _plain_text(_first(doc.get("titulo")))
+        body = _plain_text(doc.get("descricaoSolucao"))
+
+        if not title or len(body) < 40:
+            continue
+
+        module_raw = _plain_text(_first(doc.get("moduloSolucaoDescricao")))
+        module_match = re.match(r"^\[(\d+)\]\s*", module_raw)
+        module = module_raw[module_match.end():] if module_match else module_raw
+        module_id = int(module_match.group(1)) if module_match else None
+
+        if module_id is None:
+            try:
+                module_id = int(_first(doc.get("moduloSolucao")))
+            except (TypeError, ValueError):
+                module_id = None
+
+        if module_id in CENTRAL_MODULES and not module:
+            module = CENTRAL_MODULES[module_id]
+
+        articles.append(
+            {
+                "code": code,
+                "title": title,
+                "body": body,
+                "summary": _plain_text(doc.get("resumo"))[:1200],
+                "module": module,
+                "module_id": module_id,
+                "topic": _plain_text(_first(doc.get("descricaoSolucaoTopicoSGD"))),
+                "url": central_url(code),
+            }
         )
-        return doc_id
+
+    return articles, total
+
+
+async def central_request(
+    params: dict[str, Any],
+    timeout: float = 15,
+) -> tuple[list[dict[str, Any]], int]:
+    """Chama a pesquisa da Central. Erros sobem como RuntimeError."""
+    try:
+        response = await get_http_client().post(
+            CENTRAL_SEARCH_URL,
+            data={
+                "valueEL": "centralSolucoes.getSolucoes",
+                "value": json.dumps(params, ensure_ascii=False),
+            },
+            headers={
+                "User-Agent": "JDREL-HUB (suporte interno)",
+                "Referer": (
+                    f"https://{CENTRAL_HOST}/central/faces/"
+                    "central-solucoes-resultados.html"
+                ),
+            },
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        return parse_central_response(response.text)
+    except (httpx.HTTPError, ValueError) as exc:
+        raise RuntimeError(f"Central de Soluções indisponível: {str(exc)[:160]}") from exc
+
+
+async def search_central(term: str, rows: int = 8) -> list[dict[str, Any]]:
+    """Pesquisa na Central. Erros sobem como RuntimeError (quem chama trata)."""
+    term = " ".join(term.split())[:150]
+
+    if len(term) < 3:
+        return []
+
+    key = f"{term.lower()}|{rows}"
+    cached = _central_search_cache.get(key)
+
+    if cached and time.monotonic() - cached[0] < CENTRAL_SEARCH_TTL:
+        return cached[1]
+
+    params = {
+        "palavraChave": term,
+        "numeroPagina": "1",
+        "linhasPorPagina": rows,
+        "modulosSolucoes": "",
+        "topicosTelefonia": "",
+        "idTelaContabil": "",
+        "isBuscarModuloGeral": True,
+        "codigoSolucoesVinculadaMensagemErro": "",
+        "areaTecnica": "false",
+        "origem": "0",
+        "visivelEm": "1,2",
+    }
+
+    articles, _total = await central_request(params)
+
+    if len(_central_search_cache) > 500:
+        _central_search_cache.clear()
+
+    _central_search_cache[key] = (time.monotonic(), articles)
+
+    return articles
+
+
+async def central_search_terms(transcript: str, notes: str) -> list[str]:
+    """Pede ao Gemini até 3 termos curtos para pesquisar na Central."""
+    prompt = f"""
+Você ajuda técnicos de suporte do sistema contábil Domínio (Thomson Reuters),
+incluindo Onvio, Folha, Escrita Fiscal, Contabilidade e afins.
+
+Leia o atendimento abaixo e crie até 3 termos de pesquisa para encontrar,
+na Central de Soluções, o artigo que resolve o problema do cliente.
+
+Regras:
+- Cada termo deve ter de 2 a 8 palavras, no vocabulário do sistema
+  (ex.: "vincular usuário onvio", "rescisão complementar folha",
+  "erro ao gerar SPED fiscal").
+- Se uma mensagem de erro foi dita ou lida, use um trecho dela como termo.
+- O primeiro termo é o mais provável. Não repita termos.
+- Responda SOMENTE com JSON: {{"termos": ["...", "..."]}}
+
+TRANSCRIÇÃO:
+{transcript[:8000] or '(sem transcrição)'}
+
+NOTAS DO TÉCNICO:
+{notes[:2000] or '(nenhuma)'}
+"""
+
+    data = extract_json(
+        await gemini_call(
+            prompt,
+            thinking="low",
+            label="termos da Central",
+            timeout=25,
+            max_models=2,
+        )
+    )
+    terms = data.get("termos", []) if isinstance(data, dict) else []
+    clean: list[str] = []
+
+    for term in terms if isinstance(terms, list) else []:
+        term = " ".join(str(term).split())[:150]
+
+        if len(term) >= 3 and term.lower() not in {t.lower() for t in clean}:
+            clean.append(term)
+
+    return clean[:3]
+
+
+async def central_candidates(
+    transcript: str,
+    notes: str,
+    live_items: list[dict[str, Any]] | None = None,
+) -> tuple[list[str], list[dict[str, Any]], str]:
+    """Termos usados, artigos da Central (já gravados na base) e aviso.
+
+    Os termos vêm do Gemini; se ele não responder a tempo, vêm das
+    palavras-chave da própria transcrição (sem IA). Os artigos achados
+    durante o atendimento (prévia) também entram."""
+    warning = ""
+
+    try:
+        terms = await central_search_terms(transcript, notes)
+    except Exception as exc:  # Gemini sobrecarregado ou resposta inesperada
+        detail = getattr(exc, "detail", None) or str(exc)
+        log.warning("Termos da Central pelo Gemini falharam: %s", str(detail)[:200])
+        terms = []
+
+    if not terms:
+        terms = local_central_terms(f"{transcript}\n{notes}")
+
+    started = time.monotonic()
+    found, search_warning = await search_and_store(terms)
+    warning = search_warning or warning
+
+    log.info(
+        "Central: %d termo(s), %d artigo(s) em %.1f s %s",
+        len(terms),
+        len(found),
+        time.monotonic() - started,
+        terms,
+    )
+
+    candidates = [
+        {
+            "id": article["doc_id"],
+            "title": article["title"],
+            "body": article["body"][:2500],
+            "url": article["url"],
+            "source": CENTRAL_SOURCE_NAME,
+            "module": article["module"],
+            "origem": "Central de Soluções",
+        }
+        for article in found[:15]
+    ]
+
+    # Artigos que apareceram na prévia durante o atendimento.
+    known = {item["id"] for item in candidates}
+    live_ids = [
+        item["id"] for item in (live_items or [])[:8]
+        if isinstance(item, dict) and item.get("id") and item["id"] not in known
+    ]
+    live_docs = await run_in_threadpool(knowledge_docs_by_ids, live_ids)
+
+    for doc_id in live_ids:
+        doc = live_docs.get(doc_id)
+
+        if doc:
+            candidates.append(
+                {
+                    "id": doc["id"],
+                    "title": doc["title"],
+                    "body": doc["body"][:2500],
+                    "url": doc["url"],
+                    "source": CENTRAL_SOURCE_NAME,
+                    "origem": "Central de Soluções (encontrado durante o atendimento)",
+                }
+            )
+
+    return terms, candidates, warning
+
+
+def knowledge_docs_by_ids(ids: list[str]) -> dict[str, sqlite3.Row]:
+    if not ids:
+        return {}
+
+    with db() as conn:
+        rows = conn.execute(
+            f"SELECT id, title, body, url, source_name FROM knowledge_docs "
+            f"WHERE id IN ({','.join('?' * len(ids))})",
+            ids,
+        ).fetchall()
+
+    return {row["id"]: row for row in rows}
+
+
+# ------------------------------------------------------------
+# Termos de busca SEM IA: vocabulário do sistema Domínio encontrado na
+# transcrição + verbos de ação + trechos de mensagens de erro. Usado durante
+# o atendimento (prévia) e quando o Gemini não responde.
+# ------------------------------------------------------------
+
+CENTRAL_PHRASES = [
+    "agente de comunicação", "rescisão complementar", "folha complementar",
+    "férias coletivas", "cfop", "cst", "inventário", "bloco k",
+    "onvio processos", "onvio", "portal do cliente",
+    "domínio web", "domínio atendimento", "folha de pagamento", "rescisão",
+    "férias", "décimo terceiro", "13º salário", "esocial", "fgts digital",
+    "fgts", "inss", "irrf", "dctfweb", "efd reinf", "reinf", "dirf", "gfip",
+    "sped fiscal", "sped contribuições", "sped contábil", "ecd", "ecf",
+    "escrita fiscal", "nota fiscal", "nfe", "nfse", "nfc-e", "cte",
+    "importação", "importação padrão", "contabilidade", "lalur", "patrimônio",
+    "honorários", "simples nacional", "pgdas", "defis", "das", "apuração",
+    "balancete", "dre", "conciliação", "lançamentos", "plano de contas",
+    "centro de custo", "certificado digital", "backup", "atualização",
+    "banco de dados", "servidor", "licença", "permissões", "usuário gerente",
+    "usuário", "senha", "empresa", "cadastro", "relatório", "guia",
+    "pró-labore", "adiantamento", "admissão", "afastamento", "ponto",
+    "integração contábil", "messenger", "kit", "auditoria",
+]
+
+CENTRAL_ACTIONS = [
+    "vincular", "desvincular", "cadastrar", "registrar", "gerar", "calcular",
+    "recalcular", "importar", "exportar", "enviar", "transmitir", "emitir",
+    "excluir", "estornar", "configurar", "iniciar", "reiniciar", "parar",
+    "instalar", "atualizar", "restaurar", "integrar", "conectar", "acessar",
+    "liberar", "bloquear", "alterar", "corrigir", "imprimir", "fechar",
+    "reabrir", "validar",
+]
+
+_STOPWORDS = set(
+    """a o os as um uma uns umas de do da dos das no na nos nas em por para
+    pra pro com sem que se e é ou mas mais menos muito pouco já ainda não sim
+    eu tu ele ela nós vocês eles elas me te lhe isso isto aquilo esse essa
+    este esta aqui ali lá então tá ta né aí ah oi olá bom boa dia tarde noite
+    obrigado obrigada certo ok beleza vou vai vamos foi ser está estava tem
+    tinha ter fazer faz fiz deu dá pode posso consegue consigo quando onde
+    como qual quais porque porquê agora depois antes também só sobre até
+    pessoal cliente técnico gente coisa tudo nada algum alguma meu minha seu
+    sua nosso nossa ver vê olha olhar clicar clica aparece aparecendo você
+    voce otimo ótimo bem tudo legal perfeito entendi entendo certinho
+    favor exemplo dizer falar falou""".split()
+)
+
+
+def _fold(text_value: str) -> str:
+    """Minúsculas e sem acentos, para comparar termos."""
+    text_value = unicodedata.normalize("NFD", text_value.lower())
+    return "".join(ch for ch in text_value if unicodedata.category(ch) != "Mn")
+
+
+def local_central_terms(text_value: str, limit: int = 3) -> list[str]:
+    folded = _fold(text_value or "")
+
+    if len(folded.strip()) < 10:
+        return []
+
+    def count(phrase: str) -> int:
+        return len(re.findall(r"\b" + re.escape(_fold(phrase)) + r"\b", folded))
+
+    phrases = sorted(
+        ((count(p), p) for p in CENTRAL_PHRASES),
+        key=lambda item: -item[0],
+    )
+    phrases = [p for n, p in phrases if n]
+
+    # Não usa uma frase que já está contida em outra encontrada
+    # (ex.: "onvio" quando "onvio processos" já entrou).
+    distinct: list[str] = []
+
+    for phrase in phrases:
+        if not any(_fold(phrase) in _fold(other) for other in distinct):
+            distinct.append(phrase)
+
+    actions = sorted(
+        ((count(a), a) for a in CENTRAL_ACTIONS),
+        key=lambda item: -item[0],
+    )
+    actions = [a for n, a in actions if n]
+
+    terms: list[str] = []
+
+    # 1) Trecho de mensagem de erro dita ou lida (o que vem depois de
+    #    "mensagem/aviso"; só depois o que vem depois de "erro").
+    for pattern in (
+        r"(?:mensagem|aviso|alerta)\s*(?:de erro)?\s*(?:dizendo|que diz|:)?\s*[\"'“]?([^.!?\"”\n]{8,90})",
+        r"\berro\s*(?::|dizendo|que diz)\s*[\"'“]?([^.!?\"”\n]{8,90})",
+    ):
+        match = re.search(pattern, text_value or "", re.I)
+
+        if match:
+            words = match.group(1).split()[:8]
+
+            if len(words) >= 3:
+                terms.append(" ".join(words))
+                break
+
+    # 2) Assunto principal + ação mais citada; 3) segundo assunto.
+    if distinct:
+        main = distinct[0]
+        terms.append(f"{actions[0]} {main}" if actions else main)
+
+        if len(distinct) > 1:
+            second = distinct[1]
+            terms.append(f"{main} {second}")
+
+    # 4) Sem vocabulário conhecido: palavras mais frequentes.
+    if not terms:
+        words = [
+            w for w in re.findall(r"[a-z0-9]{4,}", folded)
+            if w not in _STOPWORDS
+        ]
+        common = [w for w, _ in collections.Counter(words).most_common(4)]
+
+        if len(common) >= 3:
+            terms.append(" ".join(common))
+
+    unique: list[str] = []
+
+    for term in terms:
+        if _fold(term) not in {_fold(t) for t in unique}:
+            unique.append(term)
+
+    return unique[:limit]
+
+
+async def search_and_store(terms: list[str], per_term: int = 8) -> tuple[list[dict[str, Any]], str]:
+    """Pesquisa os termos na Central e grava os artigos na base local."""
+    found: dict[int, dict[str, Any]] = {}
+    warning = ""
+
+    for term in terms:
+        try:
+            results = await search_central(term, rows=per_term)
+        except RuntimeError as exc:
+            warning = str(exc)
+            continue
+
+        for position, article in enumerate(results):
+            entry = found.setdefault(article["code"], {**article, "hits": 0, "rank": position})
+            entry["hits"] += 1
+            entry["rank"] = min(entry["rank"], position)
+
+        await asyncio.sleep(0.3)  # gentileza com o servidor da Central
+
+    ordered = sorted(found.values(), key=lambda a: (-a["hits"], a["rank"]))
+
+    for article in ordered:
+        article["doc_id"] = await run_in_threadpool(upsert_central_doc, article)
+
+    return ordered, warning
+
+
+_central_live_last: dict[str, float] = {}
+
+
+@app.post("/api/attendances/{attendance_id}/central-live")
+async def central_live_search(
+    attendance_id: str,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    """Prévia durante o atendimento: busca na Central pelas palavras-chave da
+    transcrição até agora, sem usar o Gemini. Guarda o que encontrar para a
+    análise final."""
+    row = await run_in_threadpool(attendance_row, attendance_id, user)
+
+    if not await run_in_threadpool(central_auto_search_enabled):
+        return {"enabled": False, "terms": [], "articles": []}
+
+    previous = safe_json(row["central_live_json"], [])
+
+    # No máximo uma busca a cada 40 s por atendimento.
+    now = time.monotonic()
+
+    if now - _central_live_last.get(attendance_id, 0) < 40:
+        return {"enabled": True, "terms": [], "articles": previous[:6], "skipped": True}
+
+    _central_live_last[attendance_id] = now
+
+    segments = await run_in_threadpool(load_segments, attendance_id)
+    text_value = " ".join(seg.get("text", "") for seg in segments)[-8000:]
+    terms = local_central_terms(text_value)
+
+    if not terms:
+        return {"enabled": True, "terms": [], "articles": previous[:6]}
+
+    found, warning = await search_and_store(terms, per_term=5)
+
+    merged: dict[int, dict[str, Any]] = {item["code"]: item for item in previous if isinstance(item, dict) and "code" in item}
+
+    for article in found:
+        entry = merged.setdefault(
+            article["code"],
+            {
+                "code": article["code"],
+                "id": article["doc_id"],
+                "title": article["title"],
+                "url": article["url"],
+                "module": article["module"],
+                "hits": 0,
+            },
+        )
+        entry["hits"] += article["hits"]
+
+    items = sorted(merged.values(), key=lambda a: -a["hits"])[:20]
+
+    def _save() -> None:
+        with db() as conn:
+            conn.execute(
+                "UPDATE attendances SET central_live_json = ? WHERE id = ?",
+                (json.dumps(items, ensure_ascii=False), attendance_id),
+            )
+
+    await run_in_threadpool(_save)
+    log.info("Central (prévia, sem IA): %s -> %d artigo(s)", terms, len(found))
+
+    return {"enabled": True, "terms": terms, "articles": items[:6], "warning": warning}
 
 
 def linked_central_docs(
@@ -3846,18 +5030,134 @@ def list_users(
     with db() as conn:
         rows = conn.execute(
             """
-            SELECT id, username, role, created_at
-            FROM users
-            ORDER BY created_at
+            SELECT
+                u.id, u.username, u.full_name, u.role, u.active,
+                u.created_at, u.last_seen_at, u.profile_id,
+                COALESCE(p.name, CASE u.role WHEN 'admin'
+                    THEN 'Administrador' ELSE 'Técnico' END) AS profile_name,
+                (SELECT COUNT(*) FROM attendances a WHERE a.user_id = u.id)
+                    AS attendance_count
+            FROM users u
+            LEFT JOIN profiles p ON p.id = u.profile_id
+            ORDER BY u.active DESC, u.role, u.username COLLATE NOCASE
             """
         ).fetchall()
 
+        links = conn.execute(
+            """
+            SELECT uq.user_id, q.id, q.name
+            FROM user_queues uq
+            JOIN queues q ON q.id = uq.queue_id
+            ORDER BY q.name COLLATE NOCASE
+            """
+        ).fetchall()
+
+    queues_by_user: dict[str, list[dict[str, str]]] = defaultdict(list)
+
+    for link in links:
+        queues_by_user[link["user_id"]].append(
+            {"id": link["id"], "name": link["name"]}
+        )
+
+    items = []
+
+    for row in rows:
+        item = dict(row)
+        item["active"] = bool(item["active"])
+        item["online"] = item["active"] and presence_online(row["id"])
+        item["queues"] = queues_by_user.get(row["id"], [])
+        item["is_me"] = row["id"] == admin["id"]
+        items.append(item)
+
     return {
-        "items": [
-            dict(row)
-            for row in rows
-        ]
+        "items": items,
+        "online_count": sum(1 for item in items if item["online"]),
+        "presence_timeout": PRESENCE_TIMEOUT,
     }
+
+
+def _valid_queue_ids(conn: sqlite3.Connection, queue_ids: list[str]) -> list[str]:
+    unique = list(dict.fromkeys(queue_ids))
+
+    if not unique:
+        return []
+
+    marks = ",".join("?" for _ in unique)
+    found = {
+        row["id"]
+        for row in conn.execute(
+            f"SELECT id FROM queues WHERE id IN ({marks})",
+            unique,
+        )
+    }
+
+    missing = [queue_id for queue_id in unique if queue_id not in found]
+
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail="Uma das filas escolhidas não existe mais. Atualize a página.",
+        )
+
+    return unique
+
+
+def _set_user_queues(
+    conn: sqlite3.Connection,
+    user_id: str,
+    queue_ids: list[str],
+) -> None:
+    conn.execute("DELETE FROM user_queues WHERE user_id = ?", (user_id,))
+    conn.executemany(
+        "INSERT INTO user_queues(user_id, queue_id) VALUES (?, ?)",
+        [(user_id, queue_id) for queue_id in queue_ids],
+    )
+
+
+def _resolve_profile(
+    conn: sqlite3.Connection,
+    profile_id: str | None,
+    role: str | None,
+) -> sqlite3.Row | None:
+    """Perfil escolhido; sem profile_id, usa o perfil padrão do nível (role)."""
+    key = profile_id or role
+
+    if not key:
+        return None
+
+    profile = conn.execute(
+        "SELECT id, name, access FROM profiles WHERE id = ?",
+        (key,),
+    ).fetchone()
+
+    if not profile:
+        raise HTTPException(
+            status_code=400,
+            detail="O perfil escolhido não existe mais. Atualize a página.",
+        )
+
+    return profile
+
+
+def _ensure_admin_remains(
+    conn: sqlite3.Connection,
+    exclude_ids: list[str],
+) -> None:
+    """Garante que sobra pelo menos um administrador ativo."""
+    marks = ",".join("?" for _ in exclude_ids) or "''"
+    others = conn.execute(
+        f"""
+        SELECT COUNT(*) FROM users
+        WHERE role = 'admin' AND active = 1 AND id NOT IN ({marks})
+        """,
+        exclude_ids,
+    ).fetchone()[0]
+
+    if not others:
+        raise HTTPException(
+            status_code=400,
+            detail="É preciso manter pelo menos um administrador ativo.",
+        )
 
 
 class UserInput(BaseModel):
@@ -3865,6 +5165,8 @@ class UserInput(BaseModel):
         min_length=1,
         max_length=80,
     )
+
+    full_name: str = Field(default="", max_length=120)
 
     password: str = Field(
         min_length=10,
@@ -3876,6 +5178,10 @@ class UserInput(BaseModel):
         pattern="^(tecnico|admin)$",
     )
 
+    profile_id: str | None = Field(default=None, max_length=64)
+
+    queue_ids: list[str] = Field(default_factory=list, max_length=50)
+
 
 @app.post("/api/admin/users/create")
 def create_user_json(
@@ -3884,29 +5190,42 @@ def create_user_json(
 ):
     username = payload.username.strip()
 
-    if not username:
+    if not username or not re.fullmatch(r"[\w.@-]{2,80}", username):
         raise HTTPException(
             status_code=400,
-            detail="Informe um nome de usuário válido.",
+            detail=(
+                "Usuário inválido: use de 2 a 80 letras, números, "
+                "ponto, hífen, sublinhado ou @, sem espaços."
+            ),
         )
+
+    user_id = str(uuid.uuid4())
 
     try:
         with db() as conn:
+            queue_ids = _valid_queue_ids(conn, payload.queue_ids)
+            profile = _resolve_profile(conn, payload.profile_id, payload.role)
+
             conn.execute(
                 """
                 INSERT INTO users(
-                    id, username, password_hash, role, created_at
+                    id, username, full_name, password_hash, role,
+                    profile_id, created_at
                 )
-                VALUES(?,?,?,?,?)
+                VALUES(?,?,?,?,?,?,?)
                 """,
                 (
-                    str(uuid.uuid4()),
+                    user_id,
                     username,
+                    payload.full_name.strip(),
                     hash_password(payload.password),
-                    payload.role,
+                    profile["access"],
+                    profile["id"],
                     utc_now(),
                 ),
             )
+
+            _set_user_queues(conn, user_id, queue_ids)
 
     except sqlite3.IntegrityError:
         raise HTTPException(
@@ -3917,40 +5236,802 @@ def create_user_json(
     write_audit(
         admin["id"],
         "user_created",
-        detail=f"{username}:{payload.role}",
+        detail=f"{username}:{profile['name']}",
     )
 
     return {
         "ok": True,
+        "id": user_id,
         "username": username,
-        "role": payload.role,
+        "role": profile["access"],
+        "profile_name": profile["name"],
     }
+
+
+class UserUpdateInput(BaseModel):
+    full_name: str | None = Field(default=None, max_length=120)
+    role: str | None = Field(default=None, pattern="^(tecnico|admin)$")
+    profile_id: str | None = Field(default=None, max_length=64)
+    active: bool | None = None
+    queue_ids: list[str] | None = Field(default=None, max_length=50)
+    password: str | None = Field(default=None, min_length=10, max_length=256)
+
+
+@app.patch("/api/admin/users/{user_id}")
+def update_user(
+    user_id: str,
+    payload: UserUpdateInput,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    changes: list[str] = []
+
+    with db() as conn:
+        target = conn.execute(
+            "SELECT id, username, role, active, profile_id FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+
+        if not target:
+            raise HTTPException(
+                status_code=404,
+                detail="Usuário não encontrado.",
+            )
+
+        profile = None
+
+        if payload.profile_id is not None or payload.role is not None:
+            profile = _resolve_profile(conn, payload.profile_id, payload.role)
+
+        new_role = profile["access"] if profile else target["role"]
+        new_active = (
+            bool(target["active"]) if payload.active is None else payload.active
+        )
+
+        if user_id == admin["id"] and (new_role != "admin" or not new_active):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Você não pode remover o próprio acesso de administrador "
+                    "nem desativar a própria conta."
+                ),
+            )
+
+        if target["role"] == "admin" and target["active"] and (
+            new_role != "admin" or not new_active
+        ):
+            _ensure_admin_remains(conn, [user_id])
+
+        if payload.full_name is not None:
+            conn.execute(
+                "UPDATE users SET full_name = ? WHERE id = ?",
+                (payload.full_name.strip(), user_id),
+            )
+            changes.append("nome")
+
+        if profile and profile["id"] != target["profile_id"]:
+            conn.execute(
+                "UPDATE users SET role = ?, profile_id = ? WHERE id = ?",
+                (profile["access"], profile["id"], user_id),
+            )
+            changes.append(f"perfil={profile['name']}")
+
+        if payload.active is not None and payload.active != bool(target["active"]):
+            conn.execute(
+                "UPDATE users SET active = ? WHERE id = ?",
+                (1 if payload.active else 0, user_id),
+            )
+            changes.append("ativado" if payload.active else "desativado")
+
+        if payload.queue_ids is not None:
+            _set_user_queues(
+                conn,
+                user_id,
+                _valid_queue_ids(conn, payload.queue_ids),
+            )
+            changes.append("filas")
+
+        if payload.password:
+            conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (hash_password(payload.password), user_id),
+            )
+            changes.append("senha")
+
+        # Conta desativada ou senha trocada: encerra as sessões abertas.
+        if payload.password or (
+            payload.active is False and target["active"]
+        ):
+            conn.execute(
+                "DELETE FROM web_sessions WHERE user_id = ?",
+                (user_id,),
+            )
+
+    if payload.password or payload.active is False:
+        presence_clear(user_id)
+
+    if changes:
+        write_audit(
+            admin["id"],
+            "user_updated",
+            detail=f"{target['username']}:{','.join(changes)}",
+        )
+
+    return {"ok": True, "changes": changes}
+
+
+# ============================================================
+# PERFIS DE USUÁRIO
+# ============================================================
+# Cada perfil tem um nome livre (ex.: Supervisor, Estagiário) e um nível de
+# acesso: "admin" vê o Painel do Administrador, "tecnico" não.
+
+@app.get("/api/admin/profiles")
+def list_profiles(
+    admin: dict[str, str] = Depends(require_admin),
+):
+    with db() as conn:
+        rows = conn.execute(
+            """
+            SELECT p.id, p.name, p.access, p.builtin, p.created_at,
+                   (SELECT COUNT(*) FROM users u
+                    WHERE u.profile_id = p.id) AS member_count
+            FROM profiles p
+            ORDER BY p.builtin DESC, p.access DESC, p.name COLLATE NOCASE
+            """
+        ).fetchall()
+
+    return {
+        "items": [
+            {**dict(row), "builtin": bool(row["builtin"])}
+            for row in rows
+        ]
+    }
+
+
+class ProfileInput(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    access: str = Field(default="tecnico", pattern="^(tecnico|admin)$")
+
+
+def _clean_profile_name(name: str) -> str:
+    name = " ".join(name.split())
+
+    if len(name) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="Informe um nome de perfil com pelo menos 2 caracteres.",
+        )
+
+    return name
+
+
+@app.post("/api/admin/profiles")
+def create_profile(
+    payload: ProfileInput,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    name = _clean_profile_name(payload.name)
+    profile_id = str(uuid.uuid4())
+
+    try:
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO profiles(id, name, access, builtin, created_at) "
+                "VALUES (?, ?, ?, 0, ?)",
+                (profile_id, name, payload.access, utc_now()),
+            )
+    except sqlite3.IntegrityError:
+        raise HTTPException(
+            status_code=409,
+            detail="Já existe um perfil com esse nome.",
+        )
+
+    write_audit(admin["id"], "profile_created", detail=f"{name}:{payload.access}")
+
+    return {"ok": True, "id": profile_id, "name": name, "access": payload.access}
+
+
+@app.put("/api/admin/profiles/{profile_id}")
+def update_profile(
+    profile_id: str,
+    payload: ProfileInput,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    name = _clean_profile_name(payload.name)
+
+    try:
+        with db() as conn:
+            profile = conn.execute(
+                "SELECT id, access, builtin FROM profiles WHERE id = ?",
+                (profile_id,),
+            ).fetchone()
+
+            if not profile:
+                raise HTTPException(status_code=404, detail="Perfil não encontrado.")
+
+            if profile["builtin"] and payload.access != profile["access"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail="O nível de acesso dos perfis padrão não pode ser alterado.",
+                )
+
+            if profile["access"] == "admin" and payload.access != "admin":
+                members = [
+                    row["id"]
+                    for row in conn.execute(
+                        "SELECT id FROM users WHERE profile_id = ?",
+                        (profile_id,),
+                    )
+                ]
+
+                if admin["id"] in members:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "Você está neste perfil: tirar o acesso de "
+                            "administrador dele removeria o seu próprio acesso."
+                        ),
+                    )
+
+                if members:
+                    _ensure_admin_remains(conn, members)
+
+            conn.execute(
+                "UPDATE profiles SET name = ?, access = ? WHERE id = ?",
+                (name, payload.access, profile_id),
+            )
+            # O nível de acesso de quem usa o perfil acompanha a mudança.
+            conn.execute(
+                "UPDATE users SET role = ? WHERE profile_id = ?",
+                (payload.access, profile_id),
+            )
+    except sqlite3.IntegrityError:
+        raise HTTPException(
+            status_code=409,
+            detail="Já existe um perfil com esse nome.",
+        )
+
+    write_audit(admin["id"], "profile_updated", detail=f"{name}:{payload.access}")
+
+    return {"ok": True, "id": profile_id, "name": name, "access": payload.access}
+
+
+@app.delete("/api/admin/profiles/{profile_id}")
+def delete_profile(
+    profile_id: str,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    with db() as conn:
+        profile = conn.execute(
+            "SELECT name, access, builtin FROM profiles WHERE id = ?",
+            (profile_id,),
+        ).fetchone()
+
+        if not profile:
+            raise HTTPException(status_code=404, detail="Perfil não encontrado.")
+
+        if profile["builtin"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Os perfis padrão (Técnico e Administrador) não podem ser excluídos.",
+            )
+
+        # Quem usava o perfil volta para o perfil padrão do mesmo nível de acesso.
+        moved = conn.execute(
+            "UPDATE users SET profile_id = ? WHERE profile_id = ?",
+            (profile["access"], profile_id),
+        ).rowcount
+
+        conn.execute("DELETE FROM profiles WHERE id = ?", (profile_id,))
+
+    write_audit(admin["id"], "profile_deleted", detail=profile["name"])
+
+    return {"ok": True, "moved": moved}
+
+
+# ============================================================
+# FILAS DE ATENDIMENTO
+# ============================================================
+
+@app.get("/api/admin/queues")
+def list_queues(
+    admin: dict[str, str] = Depends(require_admin),
+):
+    with db() as conn:
+        rows = conn.execute(
+            """
+            SELECT q.id, q.name, q.created_at,
+                   (SELECT COUNT(*) FROM user_queues uq
+                    WHERE uq.queue_id = q.id) AS member_count
+            FROM queues q
+            ORDER BY q.name COLLATE NOCASE
+            """
+        ).fetchall()
+
+    return {"items": [dict(row) for row in rows]}
+
+
+class QueueInput(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+@app.post("/api/admin/queues")
+def create_queue(
+    payload: QueueInput,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    name = " ".join(payload.name.split())
+
+    if len(name) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="Informe um nome de fila com pelo menos 2 caracteres.",
+        )
+
+    queue_id = str(uuid.uuid4())
+
+    try:
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO queues(id, name, created_at) VALUES (?, ?, ?)",
+                (queue_id, name, utc_now()),
+            )
+    except sqlite3.IntegrityError:
+        raise HTTPException(
+            status_code=409,
+            detail="Já existe uma fila com esse nome.",
+        )
+
+    write_audit(admin["id"], "queue_created", detail=name)
+
+    return {"ok": True, "id": queue_id, "name": name}
+
+
+@app.put("/api/admin/queues/{queue_id}")
+def rename_queue(
+    queue_id: str,
+    payload: QueueInput,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    name = " ".join(payload.name.split())
+
+    if len(name) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="Informe um nome de fila com pelo menos 2 caracteres.",
+        )
+
+    try:
+        with db() as conn:
+            updated = conn.execute(
+                "UPDATE queues SET name = ? WHERE id = ?",
+                (name, queue_id),
+            ).rowcount
+    except sqlite3.IntegrityError:
+        raise HTTPException(
+            status_code=409,
+            detail="Já existe uma fila com esse nome.",
+        )
+
+    if not updated:
+        raise HTTPException(status_code=404, detail="Fila não encontrada.")
+
+    write_audit(admin["id"], "queue_renamed", detail=name)
+
+    return {"ok": True, "id": queue_id, "name": name}
+
+
+@app.delete("/api/admin/queues/{queue_id}")
+def delete_queue(
+    queue_id: str,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    with db() as conn:
+        row = conn.execute(
+            "SELECT name FROM queues WHERE id = ?",
+            (queue_id,),
+        ).fetchone()
+
+        if not row:
+            raise HTTPException(status_code=404, detail="Fila não encontrada.")
+
+        conn.execute("DELETE FROM queues WHERE id = ?", (queue_id,))
+
+    write_audit(admin["id"], "queue_deleted", detail=row["name"])
+
+    return {"ok": True}
 
 
 # ============================================================
 # BASE DE CONHECIMENTO — CONSULTA
 # ============================================================
 
-@app.get("/api/knowledge")
-def list_public_knowledge(
+def _fts_match_expr(query: str) -> str:
+    tokens = search_tokens(query, max_tokens=8) if query else []
+    # Prefixo: "agent" também encontra "agente".
+    return " AND ".join('"' + token.replace('"', "") + '"*' for token in tokens)
+
+
+@app.get("/api/knowledge/modules")
+def knowledge_modules(
     user: dict[str, str] = Depends(get_current_user),
 ):
+    """Quantidade de artigos da base por módulo da Central."""
     with db() as conn:
         rows = conn.execute(
             """
-            SELECT id, title, url, source_name, created_at
+            SELECT module_id, MAX(module) AS module, COUNT(*) AS count
             FROM knowledge_docs
-            ORDER BY created_at DESC
-            LIMIT 100
+            GROUP BY module_id
             """
+        ).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM knowledge_docs").fetchone()[0]
+
+    items = []
+    other = 0
+
+    for row in rows:
+        if row["module_id"] is None:
+            other += row["count"]
+            continue
+
+        items.append(
+            {
+                "module_id": row["module_id"],
+                "module": CENTRAL_MODULES.get(row["module_id"]) or row["module"] or f"Módulo {row['module_id']}",
+                "count": row["count"],
+            }
+        )
+
+    order = {mid: i for i, mid in enumerate(CENTRAL_FEATURED_MODULES)}
+    items.sort(key=lambda m: (order.get(m["module_id"], 99), m["module"]))
+
+    if other:
+        items.append({"module_id": 0, "module": "Outros / sem módulo", "count": other})
+
+    return {"items": items, "total": total}
+
+
+@app.get("/api/knowledge")
+def list_public_knowledge(
+    module_id: int | None = None,
+    q: str = "",
+    page: int = 1,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    """Artigos da base, por módulo (0 = sem módulo) e/ou busca, paginados."""
+    page = max(1, page)
+    per_page = 50
+    where = []
+    params: list[Any] = []
+
+    if module_id is not None:
+        if module_id == 0:
+            where.append("d.module_id IS NULL")
+        else:
+            where.append("d.module_id = ?")
+            params.append(module_id)
+
+    match_expr = _fts_match_expr(q.strip()[:200])
+
+    if q.strip() and not match_expr:
+        return {"items": [], "total": 0, "page": page, "per_page": per_page}
+
+    with db() as conn:
+        if match_expr:
+            base = (
+                "FROM knowledge_fts JOIN knowledge_docs d "
+                "ON d.rowid = knowledge_fts.rowid WHERE knowledge_fts MATCH ?"
+            )
+            base_params: list[Any] = [match_expr]
+            order_by = "ORDER BY bm25(knowledge_fts)"
+        else:
+            base = "FROM knowledge_docs d WHERE 1 = 1"
+            base_params = []
+            order_by = "ORDER BY d.module_id IS NULL, d.code DESC, d.created_at DESC"
+
+        for clause in where:
+            base += f" AND {clause}"
+
+        all_params = base_params + params
+        total = conn.execute(f"SELECT COUNT(*) {base}", all_params).fetchone()[0]
+        rows = conn.execute(
+            f"""
+            SELECT d.id, d.title, d.url, d.source_name, d.created_at,
+                   d.module, d.module_id, d.code
+            {base}
+            {order_by}
+            LIMIT ? OFFSET ?
+            """,
+            all_params + [per_page, (page - 1) * per_page],
         ).fetchall()
 
     return {
-        "items": [
-            dict(row)
-            for row in rows
-        ]
+        "items": [dict(row) for row in rows],
+        "total": total,
+        "page": page,
+        "per_page": per_page,
     }
+
+
+# ------------------------------------------------------------
+# Importação de módulos inteiros da Central (somente admin)
+# ------------------------------------------------------------
+
+CENTRAL_IMPORT_PAGE_SIZE = 100
+CENTRAL_IMPORT_PAUSE = 1.5
+_module_import_task: asyncio.Task | None = None
+_module_import_current: int | None = None
+
+
+def _import_status_update(module_id: int, **fields: Any) -> None:
+    with db() as conn:
+        conn.execute(
+            """
+            INSERT INTO central_module_imports(module_id, name)
+            VALUES(?, ?)
+            ON CONFLICT(module_id) DO NOTHING
+            """,
+            (module_id, CENTRAL_MODULES.get(module_id, f"Módulo {module_id}")),
+        )
+
+        if fields:
+            assignments = ", ".join(f"{key} = ?" for key in fields)
+            conn.execute(
+                f"UPDATE central_module_imports SET {assignments} WHERE module_id = ?",
+                [*fields.values(), module_id],
+            )
+
+
+async def _fetch_module_page(module_id: int, page: int) -> tuple[list[dict[str, Any]], int]:
+    params = {
+        "palavraChave": "",
+        "numeroPagina": str(page),
+        "linhasPorPagina": CENTRAL_IMPORT_PAGE_SIZE,
+        "modulosSolucoes": str(module_id),
+        "topicosTelefonia": "",
+        "idTelaContabil": "",
+        "isBuscarModuloGeral": False,
+        "codigoSolucoesVinculadaMensagemErro": "",
+        "areaTecnica": "false",
+        "origem": "0",
+        "visivelEm": "1,2",
+    }
+    last_error: Exception | None = None
+
+    for attempt in range(3):
+        try:
+            return await central_request(params, timeout=40)
+        except RuntimeError as exc:
+            last_error = exc
+            await asyncio.sleep(3 * (attempt + 1))
+
+    raise RuntimeError(str(last_error))
+
+
+async def run_module_import(module_id: int, user_id: str) -> None:
+    global _module_import_current
+    _module_import_current = module_id
+    name = CENTRAL_MODULES.get(module_id, f"Módulo {module_id}")
+    imported = 0
+
+    try:
+        await run_in_threadpool(
+            _import_status_update,
+            module_id,
+            status="running",
+            error="",
+            imported=0,
+            started_at=utc_now(),
+            finished_at=None,
+        )
+        page = 1
+        total = 0
+        seen = 0
+
+        while True:
+            articles, total = await _fetch_module_page(module_id, page)
+
+            if page == 1:
+                await run_in_threadpool(_import_status_update, module_id, total=total)
+
+            if not articles and seen >= total:
+                break
+
+            # Garante o módulo mesmo se a Central não o informar no artigo.
+            for article in articles:
+                article["module_id"] = article.get("module_id") or module_id
+                article["module"] = article.get("module") or name
+
+            imported += await run_in_threadpool(upsert_central_docs, articles)
+            seen += CENTRAL_IMPORT_PAGE_SIZE
+            await run_in_threadpool(_import_status_update, module_id, imported=imported)
+
+            if seen >= total or page >= 200:
+                break
+
+            page += 1
+            await asyncio.sleep(CENTRAL_IMPORT_PAUSE)
+
+        try:
+            fixed = await classify_unknown_docs()
+
+            if fixed:
+                log.info("Central: %s artigos antigos classificados por módulo", fixed)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Central: falha ao classificar artigos antigos: %s", exc)
+
+        await run_in_threadpool(
+            _import_status_update,
+            module_id,
+            status="done",
+            imported=imported,
+            finished_at=utc_now(),
+        )
+        await run_in_threadpool(
+            write_audit,
+            user_id,
+            "central_module_imported",
+            None,
+            f"{name} ({module_id}): {imported} de {total} artigos",
+        )
+        log.info("Central: módulo %s importado (%s/%s)", name, imported, total)
+    except Exception as exc:  # noqa: BLE001 — registra qualquer falha no painel
+        log.warning("Central: falha ao importar módulo %s: %s", name, exc)
+        await run_in_threadpool(
+            _import_status_update,
+            module_id,
+            status="error",
+            error=str(exc)[:300],
+            imported=imported,
+            finished_at=utc_now(),
+        )
+    finally:
+        _module_import_current = None
+
+
+async def classify_unknown_docs(limit: int = 40) -> int:
+    """Descobre o módulo dos artigos da Central gravados sem módulo,
+    pesquisando o título de cada um."""
+    def pending() -> list[sqlite3.Row]:
+        with db() as conn:
+            return conn.execute(
+                """
+                SELECT id, title, code FROM knowledge_docs
+                WHERE module_id IS NULL AND code IS NOT NULL
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+
+    def save(doc_id: str, module_id: int, module: str) -> None:
+        with db() as conn:
+            conn.execute(
+                "UPDATE knowledge_docs SET module_id = ?, module = ? WHERE id = ?",
+                (module_id, module, doc_id),
+            )
+
+    fixed = 0
+
+    for row in await run_in_threadpool(pending):
+        try:
+            results = await search_central(row["title"][:150], rows=10)
+        except RuntimeError:
+            break
+
+        match = next(
+            (a for a in results if a["code"] == row["code"] and a.get("module_id")),
+            None,
+        )
+
+        if match:
+            await run_in_threadpool(save, row["id"], match["module_id"], match["module"])
+            fixed += 1
+
+        await asyncio.sleep(0.5)
+
+    return fixed
+
+
+def _import_running() -> bool:
+    return _module_import_task is not None and not _module_import_task.done()
+
+
+@app.get("/api/admin/central/modules")
+def central_modules_status(
+    admin: dict[str, str] = Depends(require_admin),
+):
+    running = _import_running()
+
+    with db() as conn:
+        imports = {
+            row["module_id"]: dict(row)
+            for row in conn.execute("SELECT * FROM central_module_imports").fetchall()
+        }
+        counts = {
+            row["module_id"]: row["count"]
+            for row in conn.execute(
+                "SELECT module_id, COUNT(*) AS count FROM knowledge_docs "
+                "WHERE module_id IS NOT NULL GROUP BY module_id"
+            ).fetchall()
+        }
+
+        # Importação interrompida (ex.: servidor reiniciado no meio).
+        for module_id, item in imports.items():
+            if item["status"] == "running" and not (running and _module_import_current == module_id):
+                item["status"] = "error"
+                item["error"] = "Importação interrompida. Clique em Atualizar para continuar."
+                conn.execute(
+                    "UPDATE central_module_imports SET status = 'error', error = ? WHERE module_id = ?",
+                    (item["error"], module_id),
+                )
+
+    items = []
+
+    for module_id, name in CENTRAL_MODULES.items():
+        info = imports.get(module_id, {})
+        items.append(
+            {
+                "module_id": module_id,
+                "module": name,
+                "featured": module_id in CENTRAL_FEATURED_MODULES,
+                "local_count": counts.get(module_id, 0),
+                "status": info.get("status", "idle"),
+                "total": info.get("total", 0),
+                "imported": info.get("imported", 0),
+                "error": info.get("error", ""),
+                "finished_at": info.get("finished_at"),
+            }
+        )
+
+    return {"items": items, "running": _module_import_current if running else None}
+
+
+@app.post("/api/admin/central/modules/{module_id}/import")
+async def central_module_import(
+    module_id: int,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    global _module_import_task
+
+    if module_id not in CENTRAL_MODULES:
+        raise HTTPException(status_code=404, detail="Módulo não encontrado.")
+
+    if _import_running():
+        current = CENTRAL_MODULES.get(_module_import_current or 0, "outro módulo")
+        raise HTTPException(
+            status_code=409,
+            detail=f"Já existe uma importação em andamento ({current}). Aguarde terminar.",
+        )
+
+    get_http_client()
+    _module_import_task = asyncio.create_task(run_module_import(module_id, admin["id"]))
+
+    return {"ok": True, "module_id": module_id, "module": CENTRAL_MODULES[module_id]}
+
+
+@app.delete("/api/admin/central/modules/{module_id}/docs")
+def central_module_delete_docs(
+    module_id: int,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    if _import_running() and _module_import_current == module_id:
+        raise HTTPException(status_code=409, detail="Aguarde a importação deste módulo terminar.")
+
+    with db() as conn:
+        if module_id == 0:
+            result = conn.execute("DELETE FROM knowledge_docs WHERE module_id IS NULL")
+        else:
+            result = conn.execute("DELETE FROM knowledge_docs WHERE module_id = ?", (module_id,))
+            conn.execute("DELETE FROM central_module_imports WHERE module_id = ?", (module_id,))
+
+    write_audit(
+        admin["id"],
+        "central_module_docs_deleted",
+        detail=f"{CENTRAL_MODULES.get(module_id, module_id)}: {result.rowcount} artigos",
+    )
+
+    return {"ok": True, "deleted": result.rowcount}
 
 
 @app.get("/api/admin/knowledge")
