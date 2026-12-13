@@ -13,6 +13,13 @@ from cryptography.fernet import Fernet
 
 from jdrel.config import DATA_DIR
 
+# Iterações do PBKDF2-SHA256 (recomendação atual da OWASP). Os hashes
+# antigos, de 310 mil, continuam valendo e são refeitos no próximo login.
+PBKDF2_ITERATIONS = 600_000
+
+LEGACY_PBKDF2_ITERATIONS = 310_000
+
+
 def hash_password(password: str, salt: bytes | None = None) -> str:
     salt = salt or secrets.token_bytes(16)
 
@@ -20,37 +27,68 @@ def hash_password(password: str, salt: bytes | None = None) -> str:
         "sha256",
         password.encode("utf-8"),
         salt,
-        310_000,
+        PBKDF2_ITERATIONS,
     )
 
     return (
-        f"pbkdf2_sha256$"
+        f"pbkdf2_sha256${PBKDF2_ITERATIONS}$"
         f"{base64.b64encode(salt).decode()}$"
         f"{base64.b64encode(digest).decode()}"
     )
 
 
+def _parse_hash(stored: str) -> tuple[int, bytes, bytes] | None:
+    """(iterações, salt, digest). Formato antigo: sem o número de iterações."""
+    parts = (stored or "").split("$")
+
+    if not parts or parts[0] != "pbkdf2_sha256":
+        return None
+
+    if len(parts) == 3:
+        iterations, salt_b64, digest_b64 = LEGACY_PBKDF2_ITERATIONS, parts[1], parts[2]
+    elif len(parts) == 4 and parts[1].isdigit():
+        iterations, salt_b64, digest_b64 = int(parts[1]), parts[2], parts[3]
+    else:
+        return None
+
+    # Só os valores que o próprio sistema gera (um hash adulterado com
+    # bilhões de iterações travaria o servidor).
+    if iterations not in (LEGACY_PBKDF2_ITERATIONS, PBKDF2_ITERATIONS):
+        return None
+
+    return iterations, base64.b64decode(salt_b64), base64.b64decode(digest_b64)
+
+
 def verify_password(password: str, stored: str) -> bool:
     try:
-        scheme, salt_b64, digest_b64 = stored.split("$", 2)
+        parsed = _parse_hash(stored)
 
-        if scheme != "pbkdf2_sha256":
+        if not parsed:
             return False
 
-        salt = base64.b64decode(salt_b64)
-        expected = base64.b64decode(digest_b64)
+        iterations, salt, expected = parsed
 
         actual = hashlib.pbkdf2_hmac(
             "sha256",
             password.encode("utf-8"),
             salt,
-            310_000,
+            iterations,
         )
 
         return hmac.compare_digest(actual, expected)
 
     except Exception:
         return False
+
+
+def password_needs_rehash(stored: str) -> bool:
+    """Hash feito com menos iterações que o atual (refazer após o login)."""
+    try:
+        parsed = _parse_hash(stored)
+    except Exception:
+        return False
+
+    return bool(parsed) and parsed[0] != PBKDF2_ITERATIONS
 
 
 @functools.lru_cache(maxsize=1)

@@ -12,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from jdrel.config import AI_THINKING_LEVEL, log
 from jdrel.database import db, load_segments, write_audit
-from jdrel.deps import attendance_row, get_current_user
+from jdrel.deps import attendance_row, get_current_user, limit_ai_calls
 from jdrel.schemas import AnalyzeInput, CentralLinksInput, GenerateInput, ValidateInput
 from jdrel.services.central import CENTRAL_HOST, _attendance_links, _links_summary, _save_attendance_links, central_auto_search_enabled, central_candidates, central_codes, central_local_first_enabled, fetch_central_article, linked_central_docs, local_central_search, local_central_terms, search_and_store, upsert_central_doc
 from jdrel.services.gemini import _gemini_used_model, extract_json, gemini_call, gemini_model
@@ -30,6 +30,7 @@ async def analyze_attendance(
     payload: AnalyzeInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
+    limit_ai_calls(user)
     attendance = await run_in_threadpool(attendance_row, attendance_id, user)
 
     fallback = await transcribe_pending_with_gemini(
@@ -343,6 +344,7 @@ async def generate_sgd(
     payload: GenerateInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
+    limit_ai_calls(user)
     row = await run_in_threadpool(attendance_row, attendance_id, user)
     segments = await run_in_threadpool(load_segments, attendance_id)
 
@@ -480,6 +482,7 @@ async def validate_sgd(
     payload: ValidateInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
+    limit_ai_calls(user)
     row = await run_in_threadpool(attendance_row, attendance_id, user)
     segments = await run_in_threadpool(load_segments, attendance_id)
 

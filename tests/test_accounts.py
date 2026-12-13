@@ -31,22 +31,92 @@ def test_config_publica_da_tela_de_login(admin):
     assert data["google_enabled"] is False and "google_client_id" not in data
 
 
-def test_cadastro_com_email_corporativo(admin):
-    client = TestClient(app)
+def _confirm_token(message):
+    return parse_qs(urlparse(re.search(r"http\S+", message["text"]).group(0)).query)["confirm"][0]
+
+
+def _register(email, password=PASSWORD, name="Maria Teste"):
+    return TestClient(app).post("/api/register", json={"full_name": name, "email": email, "password": password})
+
+
+def test_cadastro_com_email_corporativo(mailbox):
     email = _email()
-    response = client.post("/api/register", json={"full_name": "Maria Teste", "email": email.upper(), "password": PASSWORD})
+    response = _register(email.upper())
     assert response.status_code == 200, response.text
+    assert response.json()["pending"] is True and "jdrel_session" not in response.headers.get("set-cookie", "")
+
+    # Antes de confirmar o e-mail a conta não entra (nem com a senha certa).
+    before = TestClient(app).post("/api/login", json={"username": email, "password": PASSWORD})
+    assert before.status_code == 403 and "Confirme o seu e-mail" in before.json()["detail"]
+
+    assert [m["to"] for m in mailbox] == [email]
+    assert "http://testserver/?confirm=" in mailbox[0]["text"]
+    token = _confirm_token(mailbox[0])
+
+    client = TestClient(app)
+    confirmed = client.post("/api/register/confirm", json={"token": token})
+    assert confirmed.status_code == 200, confirmed.text
     me = client.get("/api/me").json()["user"]
     assert me["email"] == email and me["role"] == "tecnico" and me["full_name"] == "Maria Teste"
     # Já pode usar o sistema, mas não o painel do administrador.
     assert client.post("/api/attendances", json={}).status_code == 200
     assert client.get("/api/admin/users").status_code == 403
 
-    # Entra de novo pelo e-mail (maiúsculas não importam).
+    # Entra de novo pelo e-mail (maiúsculas não importam); o link não vale de novo.
     assert new_client(email.upper()).get("/api/me").status_code == 200
+    assert TestClient(app).post("/api/register/confirm", json={"token": token}).status_code == 400
+    assert _register(email, name="Outra").status_code == 409
 
-    again = TestClient(app).post("/api/register", json={"full_name": "Outra", "email": email, "password": PASSWORD})
-    assert again.status_code == 409
+
+def test_cadastro_sem_envio_de_email_configurado(admin):
+    """Sem SMTP não há como confirmar o e-mail: o cadastro com senha fica fechado."""
+    setting_set("SMTP_PASSWORD", "")
+    response = _register(_email())
+    assert response.status_code == 503
+    assert "Google" in response.json()["detail"]
+
+
+def test_cadastro_de_email_alheio_nao_da_acesso(mailbox):
+    """Falha C1: cadastrar o e-mail de um colega não dá acesso à conta dele."""
+    email = _email()
+    assert _register(email, password="SenhaDoIntruso123").status_code == 200
+    intruder_link = _confirm_token(mailbox[-1])
+    # Sem abrir o e-mail, o intruso não entra.
+    assert TestClient(app).post("/api/login", json={"username": email, "password": "SenhaDoIntruso123"}).status_code == 403
+
+    # O dono de verdade se cadastra de novo: só o link novo vale, com a senha dele.
+    assert _register(email, password="SenhaDoDono12345", name="Dono").status_code == 200
+    assert TestClient(app).post("/api/register/confirm", json={"token": intruder_link}).status_code == 400
+    assert TestClient(app).post("/api/register/confirm", json={"token": _confirm_token(mailbox[-1])}).status_code == 200
+    assert TestClient(app).post("/api/login", json={"username": email, "password": "SenhaDoIntruso123"}).status_code == 401
+    assert new_client(email, "SenhaDoDono12345").get("/api/me").json()["user"]["full_name"] == "Dono"
+
+
+def test_link_de_confirmacao_vence(mailbox):
+    email = _email()
+    _register(email)
+    with db() as conn:
+        conn.execute("UPDATE email_verifications SET expires_at = '2000-01-01T00:00:00+00:00' WHERE used_at IS NULL")
+    assert TestClient(app).post("/api/register/confirm", json={"token": _confirm_token(mailbox[-1])}).status_code == 400
+    assert TestClient(app).post("/api/register/confirm", json={"token": "x" * 40}).status_code == 400
+
+
+def test_limite_de_links_de_confirmacao(mailbox):
+    email = _email()
+    for _ in range(3):
+        assert _register(email).status_code == 200
+    assert _register(email).status_code == 429
+    assert len(mailbox) == 3
+
+
+def test_esqueci_a_senha_confirma_o_cadastro(mailbox):
+    """Abrir o link de nova senha também prova que o e-mail é da pessoa."""
+    email = _email()
+    _register(email)
+    TestClient(app).post("/api/password/forgot", json={"email": email})
+    token = _reset_token(mailbox[-1])
+    assert TestClient(app).post("/api/password/reset", json={"token": token, "password": "NovaSenha123456"}).status_code == 200
+    assert new_client(email, "NovaSenha123456").get("/api/me").status_code == 200
 
 
 @pytest.mark.parametrize("email", ["fulano@gmail.com", "fulano@jdrel.com.br.evil.com", "semarroba", "a b@jdrel.com.br"])
@@ -203,6 +273,19 @@ def test_google_vincula_conta_existente(admin, tech, google):
     assert linked["google_linked"] is True
 
 
+def test_google_toma_cadastro_nao_confirmado(mailbox, google):
+    """Falha C1: quem pré-cadastrou o e-mail de um colega perde o acesso
+    quando o dono de verdade entra pelo Google."""
+    email = _email()
+    assert _register(email, password="SenhaDoIntruso123").status_code == 200
+    client, back = google(email)
+    assert back.status_code == 303 and back.headers["location"] == "/"
+    assert client.get("/api/me").json()["user"]["email"] == email
+    # A senha do cadastro não confirmado deixou de valer; o link antigo também.
+    assert TestClient(app).post("/api/login", json={"username": email, "password": "SenhaDoIntruso123"}).status_code == 401
+    assert TestClient(app).post("/api/register/confirm", json={"token": _confirm_token(mailbox[-1])}).status_code == 400
+
+
 @pytest.mark.parametrize(
     ("extra", "code"),
     [
@@ -357,3 +440,13 @@ def test_migracao_usa_usuario_com_cara_de_email_como_email():
     _migration_10_user_email(conn)
     emails = dict(conn.execute("SELECT id, email FROM users").fetchall())
     assert emails == {"1": "ana@jdrel.com.br", "2": None, "3": None}
+
+
+def test_painel_mostra_cadastro_aguardando_confirmacao(admin, mailbox):
+    email = _email()
+    _register(email)
+    listed = next(u for u in admin.get("/api/admin/users").json()["items"] if u["email"] == email)
+    assert listed["email_verified"] is False
+    TestClient(app).post("/api/register/confirm", json={"token": _confirm_token(mailbox[-1])})
+    listed = next(u for u in admin.get("/api/admin/users").json()["items"] if u["email"] == email)
+    assert listed["email_verified"] is True

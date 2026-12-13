@@ -90,6 +90,42 @@ def test_gravacao_da_tela_envio_e_download(admin, attendance):
     assert media.status_code == 200 and len(media.content) == 2052
     assert admin.get(f"/api/attendances/{attendance_id}/media/audio_cliente").status_code == 404
     assert admin.post(f"/api/attendances/{attendance_id}/files/script", files={"file": ("x.js", b"1")}).status_code == 400
+    assert media.headers["content-type"] == "video/webm"
+    assert media.headers["content-security-policy"] == "sandbox"
+
+
+def test_gravacao_nao_aceita_html_nem_svg(admin, attendance, make_user):
+    """Falha A1: uma "gravação" .html/.svg seria servida como página do site
+    (o script rodaria com a sessão de quem abrisse o link, ex.: o admin)."""
+    _, tech = make_user()
+    attendance_id = attendance(client=tech)
+    page = b"<script>fetch('/api/admin/users')</script>"
+    for name, content_type in (("x.html", "text/html"), ("x.svg", "image/svg+xml"), ("x.htm", "video/webm"), ("semextensao", "text/html")):
+        response = tech.post(
+            f"/api/attendances/{attendance_id}/files/screen_recording",
+            files={"file": (name, page, content_type)},
+        )
+        assert response.status_code == 400, name
+    assert not list((STORAGE_DIR / attendance_id).glob("screen_recording.*"))
+
+    chunk = tech.post(
+        f"/api/attendances/{attendance_id}/transcribe",
+        data={"source": "cliente", "offset_seconds": "0", "chunk_index": "0"},
+        files={"audio": ("c.html", page, "text/html")},
+    )
+    assert chunk.status_code == 400
+
+    # Arquivo perigoso gravado antes da correção: nunca é servido.
+    (STORAGE_DIR / attendance_id).mkdir(parents=True, exist_ok=True)
+    (STORAGE_DIR / attendance_id / "screen_recording.html").write_bytes(page)
+    assert admin.get(f"/api/attendances/{attendance_id}/media/screen_recording").status_code == 404
+
+    # Sem extensão no nome, vale o tipo de áudio/vídeo informado.
+    ok = tech.post(
+        f"/api/attendances/{attendance_id}/files/audio_cliente",
+        files={"file": ("blob", b"\x1aE\xdf\xa3" + b"a" * 100, "audio/webm;codecs=opus")},
+    )
+    assert ok.status_code == 200 and ok.json()["file"] == "audio_cliente.webm"
 
 
 def test_tecnico_nao_ve_atendimento_de_outro(admin, attendance, make_user):

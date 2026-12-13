@@ -2,13 +2,63 @@
 
 from __future__ import annotations
 
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 import hashlib
 import sqlite3
+import threading
+import time
 
 from fastapi import Depends, HTTPException, Request
 
 from jdrel.database import db
+
+
+def client_ip(request: Request) -> str:
+    """IP de quem fez a requisição, para os limites de tentativas.
+
+    Atrás do proxy do Railway, vale o ÚLTIMO endereço do X-Forwarded-For:
+    é o que o próprio proxy acrescenta. Os anteriores vêm do navegador e
+    podem ser inventados (o uvicorn com --forwarded-allow-ips='*' usa o
+    primeiro, por isso não dá para confiar em request.client.host)."""
+    forwarded = ",".join(request.headers.getlist("x-forwarded-for"))
+    last = forwarded.split(",")[-1].strip()
+
+    if last:
+        return last[:64]
+
+    return request.client.host if request.client else "?"
+
+
+AI_CALLS_PER_WINDOW = 40
+
+AI_WINDOW_SECONDS = 10 * 60
+
+_ai_calls: dict[str, deque[float]] = defaultdict(deque)
+
+_ai_lock = threading.Lock()
+
+
+def limit_ai_calls(user: dict[str, str]) -> None:
+    """Limite por usuário das chamadas pagas ao Gemini (análise, registro,
+    validação, sessão ao vivo): um uso normal fica bem abaixo; um script
+    repetindo a chamada não gera custo sem fim."""
+    now = time.monotonic()
+
+    with _ai_lock:
+        calls = _ai_calls[user["id"]]
+
+        while calls and calls[0] < now - AI_WINDOW_SECONDS:
+            calls.popleft()
+
+        if len(calls) >= AI_CALLS_PER_WINDOW:
+            raise HTTPException(
+                status_code=429,
+                detail="Muitas solicitações à IA em pouco tempo. Aguarde alguns minutos e tente de novo.",
+            )
+
+        calls.append(now)
+
 
 def get_current_user(request: Request) -> dict[str, str]:
     token = request.cookies.get("jdrel_session")

@@ -61,10 +61,14 @@ def _no_internet(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _reset_login_limit():
-    """O limite de tentativas de login é global: zera entre os testes."""
+    """Os limites (tentativas de login, chamadas à IA) são globais: zera entre os testes."""
+    from jdrel import deps
+
     auth_routes._login_failures.clear()
+    deps._ai_calls.clear()
     yield
     auth_routes._login_failures.clear()
+    deps._ai_calls.clear()
 
 
 def new_client(username: str, password: str = PASSWORD) -> TestClient:

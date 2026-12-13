@@ -6,7 +6,7 @@ import base64
 import httpx
 import json
 import math
-import mimetypes
+import shutil
 from pathlib import Path
 import re
 import time
@@ -15,17 +15,21 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
-from jdrel.config import DEFAULT_GEMINI_LIVE_MODEL, DEFAULT_GROQ_MODEL, GEMINI_LIVE_WS_URL, MAX_AUDIO_MB, MAX_VIDEO_MB, STORAGE_DIR, utc_now
+from jdrel.config import DEFAULT_GEMINI_LIVE_MODEL, DEFAULT_GROQ_MODEL, GEMINI_LIVE_WS_URL, MAX_AUDIO_MB, MAX_VIDEO_MB, STORAGE_DIR, log, utc_now
 from jdrel.database import db, insert_segments, load_segments, write_audit
-from jdrel.deps import attendance_row, get_current_user
+from jdrel.deps import attendance_row, get_current_user, limit_ai_calls
 from jdrel.http_client import get_http_client
 from jdrel.schemas import FramesInput, LiveSegmentsInput
 from jdrel.services.media import AUDIO_MEDIA_KINDS, MEDIA_KINDS, media_file
 from jdrel.services.transcription import _pending_audio_count, _utc_iso, gemini_live_setup, transcribe_pending_with_gemini
 from jdrel.settings_store import effective_setting
-from jdrel.utils import attendance_dir, safe_json, safe_suffix
+from jdrel.utils import MEDIA_SUFFIXES, attendance_dir, media_suffix, safe_json
 
 router = APIRouter()
+
+# Espaço mínimo que sempre fica livre no disco (banco e áudio dos atendimentos).
+MIN_FREE_DISK_MB = 100
+
 
 
 @router.post("/api/attendances/{attendance_id}/transcribe")
@@ -53,7 +57,9 @@ async def transcribe_chunk(
 
     await run_in_threadpool(attendance_row, attendance_id, user)
 
-    data = await audio.read()
+    # Lê no máximo o limite + 1 byte: um trecho gigante não vai inteiro
+    # para a memória antes de ser recusado.
+    data = await audio.read(MAX_AUDIO_MB * 1024 * 1024 + 1)
 
     if not data:
         return {
@@ -68,10 +74,16 @@ async def transcribe_chunk(
             detail=f"O trecho excede {MAX_AUDIO_MB} MB.",
         )
 
-    suffix = safe_suffix(
+    suffix = media_suffix(
         audio.filename or "audio.webm",
         audio.content_type or "audio/webm",
     )
+
+    if not suffix:
+        raise HTTPException(
+            status_code=400,
+            detail="Formato de áudio não aceito.",
+        )
 
     def _save_chunk() -> Path:
         folder = attendance_dir(attendance_id) / f"audio_{source}"
@@ -178,18 +190,15 @@ async def transcribe_chunk(
         )
 
         if response.status_code >= 400:
-            detail = (
-                "Falha na transcrição Groq: "
-                + response.text[:700]
-            )
-
+            # O texto do provedor fica só no registro interno (auditoria).
             await run_in_threadpool(
                 write_audit,
                 user["id"],
                 "transcription_error",
                 attendance_id,
-                detail,
+                f"Groq {response.status_code}: {response.text[:700]}",
             )
+            detail = f"A Groq recusou a transcrição (erro {response.status_code})."
 
             return {
                 "saved": True,
@@ -206,14 +215,14 @@ async def transcribe_chunk(
         result = response.json()
 
     except httpx.HTTPError as exc:
+        log.warning("Groq: falha de conexão: %s", exc)
         return {
             "saved": True,
             "transcribed": False,
             "pending": True,
             "text": "",
             "message": (
-                "Não foi possível acessar a Groq: "
-                f"{str(exc)[:300]}. O trecho ficou salvo e será "
+                "Não foi possível acessar a Groq. O trecho ficou salvo e será "
                 "transcrito pelo Gemini na análise."
             ),
         }
@@ -366,21 +375,36 @@ def upload_attendance_file(
 
     attendance_row(attendance_id, user)
 
+    suffix = media_suffix(
+        file.filename or "media.webm",
+        file.content_type or MEDIA_KINDS[kind],
+    )
+
+    if not suffix:
+        raise HTTPException(
+            status_code=400,
+            detail="Formato não aceito. Envie a gravação em áudio ou vídeo (webm, mp4, ogg, wav, mp3).",
+        )
+
     folder = attendance_dir(attendance_id)
 
     # Remove versão anterior do mesmo tipo (ex.: extensão diferente).
     previous = media_file(attendance_id, kind)
 
-    path = folder / (
-        kind
-        + safe_suffix(
-            file.filename or "media.webm",
-            file.content_type or MEDIA_KINDS[kind],
-        )
-    )
+    path = folder / (kind + suffix)
 
     # Grava em blocos de 1 MB: o vídeo nunca fica inteiro na memória.
     limit = MAX_VIDEO_MB * 1024 * 1024
+
+    # Espaço livre: o banco fica no mesmo disco (Volume do Railway) e para
+    # de gravar se ele lotar, derrubando o sistema para todos.
+    disk_budget = shutil.disk_usage(folder).free - MIN_FREE_DISK_MB * 1024 * 1024
+
+    if disk_budget <= 0:
+        raise HTTPException(
+            status_code=507,
+            detail="O servidor está sem espaço para gravações. Avise o administrador.",
+        )
     tmp_path = path.with_name(path.name + ".part")
     total = 0
 
@@ -393,6 +417,12 @@ def upload_attendance_file(
                     raise HTTPException(
                         status_code=413,
                         detail=f"A gravação excede {MAX_VIDEO_MB} MB.",
+                    )
+
+                if total > disk_budget:
+                    raise HTTPException(
+                        status_code=507,
+                        detail="O servidor está sem espaço para esta gravação. Avise o administrador.",
                     )
 
                 out.write(chunk)
@@ -457,19 +487,25 @@ def get_attendance_media(
 
     path = media_file(attendance_id, kind)
 
-    if not path:
-        raise HTTPException(status_code=404, detail="Mídia não encontrada.")
+    # Tipo sempre da lista fixa: um arquivo antigo com outra extensão
+    # (ex.: .html enviado antes da correção) nunca é servido.
+    media_type = MEDIA_SUFFIXES.get(path.suffix.lower()) if path else None
 
-    # FileResponse aceita requisições Range: o player consegue avançar/voltar.
-    media_type = mimetypes.guess_type(path.name)[0] or MEDIA_KINDS[kind]
+    if not media_type:
+        raise HTTPException(status_code=404, detail="Mídia não encontrada.")
 
     if kind in AUDIO_MEDIA_KINDS:
         media_type = media_type.replace("video/", "audio/")
 
+    # FileResponse aceita requisições Range: o player consegue avançar/voltar.
+    # "sandbox": mesmo aberto direto no navegador, o arquivo não roda scripts.
     return FileResponse(
         path,
         media_type=media_type,
-        headers={"Cache-Control": "private, no-store"},
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Security-Policy": "sandbox",
+        },
     )
 
 
@@ -484,6 +520,7 @@ async def create_live_token(
     uma sessão de transcrição com a configuração travada abaixo.
     """
     await run_in_threadpool(attendance_row, attendance_id, user)
+    limit_ai_calls(user)
 
     api_key = await run_in_threadpool(
         effective_setting,
@@ -521,18 +558,18 @@ async def create_live_token(
             timeout=20,
         )
     except httpx.HTTPError as exc:
+        log.warning("Gemini Live: falha de conexão: %s", exc)
         raise HTTPException(
             status_code=502,
-            detail=f"Falha ao contatar o Gemini: {str(exc)[:300]}",
+            detail="Não foi possível contatar o Gemini agora. Tente de novo em instantes.",
         )
 
     if response.status_code >= 400:
+        # Detalhe do provedor só no log do servidor, não para o navegador.
+        log.warning("Gemini Live recusou o token (%s): %s", response.status_code, response.text[:400])
         raise HTTPException(
             status_code=502,
-            detail=(
-                f"O Gemini recusou a sessão ao vivo ({response.status_code}): "
-                f"{response.text[:400]}"
-            ),
+            detail=f"O Gemini recusou a sessão ao vivo (erro {response.status_code}).",
         )
 
     token = (response.json() or {}).get("name", "")

@@ -11,19 +11,27 @@ import threading
 import time
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from jdrel.config import ALLOWED_EMAIL_DOMAIN, APP_ENV, SESSION_HOURS, log, utc_now
 from jdrel.database import db, write_audit
-from jdrel.deps import get_current_user
-from jdrel.schemas import ForgotPasswordInput, LoginInput, PresenceInput, RegisterInput, ResetPasswordInput
-from jdrel.security import hash_password, verify_password
+from jdrel.deps import client_ip, get_current_user
+from jdrel.schemas import (
+    ConfirmEmailInput,
+    ForgotPasswordInput,
+    LoginInput,
+    PresenceInput,
+    RegisterInput,
+    ResetPasswordInput,
+)
+from jdrel.security import hash_password, password_needs_rehash, verify_password
 from jdrel.services.accounts import (
     GOOGLE_CALLBACK_PATH,
     AuthFlowError,
     corporate_email_or_400,
+    email_link_base,
     exchange_google_code,
     find_or_create_google_user,
     google_authorize_url,
@@ -33,13 +41,23 @@ from jdrel.services.accounts import (
     public_base_url,
     verify_google_credential,
 )
-from jdrel.services.mailer import MailError, mail_configured, password_reset_email, send_mail
+from jdrel.services.mailer import (
+    MailError,
+    email_confirmation_email,
+    mail_configured,
+    password_reset_email,
+    send_mail,
+)
 from jdrel.services.presence import _presence, _presence_lock, _presence_saved, presence_clear, presence_online
 
 router = APIRouter()
 
 
-LOGIN_MAX_FAILURES = 8
+LOGIN_MAX_FAILURES = 8  # mesmo IP + mesmo usuário
+
+LOGIN_MAX_PER_IP = 30  # mesmo IP, usuários variados (tentar senhas em várias contas)
+
+LOGIN_MAX_PER_USER = 50  # mesmo usuário, de IPs variados
 
 LOGIN_WINDOW_SECONDS = 15 * 60
 
@@ -52,16 +70,26 @@ _DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
 _login_lock = threading.Lock()
 
 
-def _login_keys(request: Request, username: str) -> list[str]:
-    client_ip = request.client.host if request.client else "?"
-    return [f"ip:{client_ip}", f"user:{username.lower()}"]
+def _login_keys(request: Request, username: str) -> list[tuple[str, int]]:
+    """Chaves do limite de tentativas, cada uma com o seu máximo.
+
+    O bloqueio principal é por IP + usuário: errar a senha do "admin"
+    de propósito trava só quem está errando, não o administrador de
+    verdade. O limite só por usuário é bem maior e exige muitos IPs."""
+    ip = client_ip(request)
+    user = username.lower()
+    return [
+        (f"ipuser:{ip}:{user}", LOGIN_MAX_FAILURES),
+        (f"ip:{ip}", LOGIN_MAX_PER_IP),
+        (f"user:{user}", LOGIN_MAX_PER_USER),
+    ]
 
 
-def _login_blocked(keys: list[str]) -> bool:
+def _login_blocked(keys: list[tuple[str, int]]) -> bool:
     cutoff = time.monotonic() - LOGIN_WINDOW_SECONDS
 
     with _login_lock:
-        for key in keys:
+        for key, limit in keys:
             # .get: só consultar não cria entrada (o dicionário não cresce
             # a cada usuário digitado).
             attempts = _login_failures.get(key)
@@ -74,13 +102,13 @@ def _login_blocked(keys: list[str]) -> bool:
 
             if not attempts:
                 _login_failures.pop(key, None)
-            elif len(attempts) >= LOGIN_MAX_FAILURES:
+            elif len(attempts) >= limit:
                 return True
 
     return False
 
 
-def _login_register_failure(keys: list[str]) -> None:
+def _login_register_failure(keys: list[tuple[str, int]]) -> None:
     now = time.monotonic()
 
     with _login_lock:
@@ -90,14 +118,15 @@ def _login_register_failure(keys: list[str]) -> None:
             for stale in [k for k, v in _login_failures.items() if not v or v[-1] < cutoff]:
                 _login_failures.pop(stale, None)
 
-        for key in keys:
+        for key, _ in keys:
             _login_failures[key].append(now)
 
 
-def _login_reset(keys: list[str]) -> None:
+def _login_reset(keys: list[tuple[str, int]]) -> None:
+    """Login certo: zera as falhas deste IP com este usuário (as outras
+    chaves continuam contando, senão um login válido apagaria um ataque)."""
     with _login_lock:
-        for key in keys:
-            _login_failures.pop(key, None)
+        _login_failures.pop(keys[0][0], None)
 
 
 def _open_session(row, response: Response | None = None) -> Response:
@@ -212,6 +241,18 @@ def login(payload: LoginInput, request: Request):
             ),
         )
 
+    # Cadastro feito pela própria pessoa: só entra depois de confirmar que o
+    # e-mail é dela (a senha já foi conferida: não revela contas).
+    if not row["email_verified"]:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Confirme o seu e-mail antes de entrar: abra o link que enviamos para {row['email']}. "
+                "Não chegou? Confira o spam ou faça o cadastro de novo com o mesmo e-mail "
+                "para receber outro link."
+            ),
+        )
+
     # Só administradores entram pelo nome de usuário; os demais, pelo
     # e-mail corporativo (a senha já foi conferida: não revela contas).
     if not by_email and row["role"] != "admin":
@@ -228,6 +269,15 @@ def login(payload: LoginInput, request: Request):
         )
 
     _login_reset(keys)
+
+    # Hash antigo (menos iterações): refeito agora que temos a senha certa.
+    if password_needs_rehash(row["password_hash"]):
+        with db() as conn:
+            conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (hash_password(payload.password), row["id"]),
+            )
+
     response = _open_session(row)
     write_audit(row["id"], "login")
 
@@ -239,15 +289,25 @@ _register_attempts: dict[str, deque[float]] = defaultdict(deque)
 REGISTER_MAX_PER_IP = 20
 
 
+CONFIRM_HOURS = 24
+
+CONFIRM_MAX_PER_EMAIL = 3  # e-mails de confirmação por hora
+
+REGISTER_DUPLICATE = "Já existe uma conta com este e-mail. Use Entrar (ou Entrar com o Google)."
+
+
 @router.post("/api/register")
 def register(payload: RegisterInput, request: Request):
     """Cadastro pelo próprio colaborador, com o e-mail corporativo.
-    A conta já nasce ativa, com o perfil Técnico."""
-    client_ip = request.client.host if request.client else "?"
+
+    A conta só passa a valer depois que a pessoa abre o link enviado para o
+    e-mail: sem isso, qualquer um criaria conta com o e-mail de um colega
+    (e ficaria com acesso a ela quando o colega entrasse pelo Google)."""
+    ip = client_ip(request)
     now = time.monotonic()
 
     with _login_lock:
-        attempts = _register_attempts[client_ip]
+        attempts = _register_attempts[ip]
 
         while attempts and attempts[0] < now - LOGIN_WINDOW_SECONDS:
             attempts.popleft()
@@ -266,30 +326,136 @@ def register(payload: RegisterInput, request: Request):
     if len(full_name) < 2:
         raise HTTPException(status_code=400, detail="Informe o seu nome completo.")
 
-    user_id = str(uuid.uuid4())
+    if not mail_configured():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "O cadastro com senha precisa do envio de e-mail, que ainda não foi "
+                "configurado. Use Criar conta com o Google ou fale com o administrador."
+            ),
+        )
+
+    link_base = email_link_base(request)
+
+    if not _reset_allowed(f"confirm:{email}", CONFIRM_MAX_PER_EMAIL, 3600):
+        raise HTTPException(
+            status_code=429,
+            detail="Já enviamos vários links para este e-mail. Aguarde um pouco e confira o spam.",
+        )
+
+    token = secrets.token_urlsafe(32)
 
     try:
         with db() as conn:
+            existing = conn.execute(
+                "SELECT id, active, email_verified FROM users WHERE email = ? COLLATE NOCASE",
+                (email,),
+            ).fetchone()
+
+            if existing and (existing["email_verified"] or not existing["active"]):
+                raise HTTPException(status_code=409, detail=REGISTER_DUPLICATE)
+
+            if existing:
+                # Cadastro ainda não confirmado: quem confirmar pelo e-mail
+                # fica com a conta (nome e senha do cadastro mais recente).
+                user_id = existing["id"]
+                conn.execute(
+                    "UPDATE users SET full_name = ?, password_hash = ? WHERE id = ?",
+                    (full_name, hash_password(payload.password), user_id),
+                )
+                conn.execute(
+                    "UPDATE email_verifications SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+                    (utc_now(), user_id),
+                )
+            else:
+                user_id = str(uuid.uuid4())
+                conn.execute(
+                    """
+                    INSERT INTO users(
+                        id, username, email, full_name, password_hash, role,
+                        profile_id, created_at, email_verified
+                    )
+                    VALUES(?,?,?,?,?,'tecnico','tecnico',?,0)
+                    """,
+                    (user_id, email, email, full_name, hash_password(payload.password), utc_now()),
+                )
+
             conn.execute(
                 """
-                INSERT INTO users(
-                    id, username, email, full_name, password_hash, role,
-                    profile_id, created_at
-                )
-                VALUES(?,?,?,?,?,'tecnico','tecnico',?)
+                INSERT INTO email_verifications(id, user_id, token_hash, expires_at, created_at)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (user_id, email, email, full_name, hash_password(payload.password), utc_now()),
+                (
+                    str(uuid.uuid4()),
+                    user_id,
+                    hashlib.sha256(token.encode()).hexdigest(),
+                    (datetime.now(timezone.utc) + timedelta(hours=CONFIRM_HOURS)).isoformat(),
+                    utc_now(),
+                ),
             )
-            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail=REGISTER_DUPLICATE)
+
+    link = f"{link_base}/?confirm={token}"
+    subject, text, html_body = email_confirmation_email(full_name, link, CONFIRM_HOURS)
+
+    try:
+        send_mail(email, subject, text, html_body)
+    except MailError as exc:
+        log.warning("Cadastro: falha ao enviar a confirmação: %s", exc)
         raise HTTPException(
-            status_code=409,
-            detail="Já existe uma conta com este e-mail. Use Entrar (ou Entrar com o Google).",
+            status_code=502,
+            detail="Não foi possível enviar o e-mail de confirmação agora. Tente de novo em alguns minutos.",
         )
 
-    response = _open_session(row)
     write_audit(user_id, "user_registered", detail=email)
 
+    return {
+        "ok": True,
+        "pending": True,
+        "message": (
+            f"Enviamos um link de confirmação para {email}. Abra-o em até "
+            f"{CONFIRM_HOURS} horas para ativar a conta (confira também o spam)."
+        ),
+    }
+
+
+@router.post("/api/register/confirm")
+def confirm_email(payload: ConfirmEmailInput):
+    """Link do e-mail de cadastro: ativa a conta e já entra."""
+    token_hash = hashlib.sha256(payload.token.encode()).hexdigest()
+
+    with db() as conn:
+        found = conn.execute(
+            """
+            SELECT v.id, v.user_id, v.expires_at, v.used_at, u.active
+            FROM email_verifications v
+            JOIN users u ON u.id = v.user_id
+            WHERE v.token_hash = ?
+            """,
+            (token_hash,),
+        ).fetchone()
+
+        if (
+            not found
+            or found["used_at"]
+            or not found["active"]
+            or datetime.fromisoformat(found["expires_at"]) < datetime.now(timezone.utc)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Este link de confirmação expirou ou já foi usado. Faça o cadastro de novo para receber outro.",
+            )
+
+        conn.execute(
+            "UPDATE email_verifications SET used_at = ? WHERE id = ?",
+            (utc_now(), found["id"]),
+        )
+        conn.execute("UPDATE users SET email_verified = 1 WHERE id = ?", (found["user_id"],))
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (found["user_id"],)).fetchone()
+
+    response = _open_session(row)
+    write_audit(row["id"], "email_confirmed", detail=row["email"] or "")
     return response
 
 
@@ -403,8 +569,19 @@ def _reset_allowed(key: str, limit: int, window: float) -> bool:
         return True
 
 
+def _send_reset_mail(user_id: str, email: str, subject: str, text: str, html_body: str) -> None:
+    """Envia o link de nova senha (em segundo plano, depois da resposta)."""
+    try:
+        send_mail(email, subject, text, html_body)
+        write_audit(user_id, "password_reset_requested")
+    except MailError as exc:
+        # O administrador confere o envio com o e-mail de teste do painel.
+        log.warning("Recuperação de senha: falha ao enviar o link: %s", exc)
+        write_audit(user_id, "password_reset_mail_failed", None, str(exc)[:300])
+
+
 @router.post("/api/password/forgot")
-async def forgot_password(payload: ForgotPasswordInput, request: Request):
+async def forgot_password(payload: ForgotPasswordInput, request: Request, background: BackgroundTasks):
     if not await run_in_threadpool(mail_configured):
         raise HTTPException(
             status_code=503,
@@ -414,10 +591,11 @@ async def forgot_password(payload: ForgotPasswordInput, request: Request):
             ),
         )
 
-    client_ip = request.client.host if request.client else "?"
+    link_base = email_link_base(request)
+    ip = client_ip(request)
     email = normalize_email(payload.email)
 
-    if not _reset_allowed(f"ip:{client_ip}", RESET_MAX_PER_IP, LOGIN_WINDOW_SECONDS):
+    if not _reset_allowed(f"ip:{ip}", RESET_MAX_PER_IP, LOGIN_WINDOW_SECONDS):
         raise HTTPException(
             status_code=429,
             detail="Muitos pedidos a partir desta rede. Aguarde alguns minutos.",
@@ -462,17 +640,11 @@ async def forgot_password(payload: ForgotPasswordInput, request: Request):
     row = await run_in_threadpool(_create)
 
     if row:
-        link = f"{public_base_url(request)}/?reset={token}"
+        link = f"{link_base}/?reset={token}"
         subject, text, html_body = password_reset_email(row["full_name"], link, RESET_MINUTES)
-
-        try:
-            await run_in_threadpool(send_mail, email, subject, text, html_body)
-            await run_in_threadpool(write_audit, row["id"], "password_reset_requested")
-        except MailError as exc:
-            # A resposta continua igual (avisar aqui revelaria que a conta
-            # existe); o administrador confere o envio com o e-mail de teste.
-            log.warning("Recuperação de senha: falha ao enviar o link: %s", exc)
-            await run_in_threadpool(write_audit, row["id"], "password_reset_mail_failed", None, str(exc)[:300])
+        # Envio depois da resposta: o SMTP leva segundos, e esperar por ele só
+        # quando a conta existe revelaria, pelo tempo, quais e-mails têm conta.
+        background.add_task(_send_reset_mail, row["id"], email, subject, text, html_body)
 
     return {"ok": True, "message": FORGOT_MESSAGE}
 
@@ -508,8 +680,9 @@ def reset_password(payload: ResetPasswordInput):
             "UPDATE password_resets SET used_at = ? WHERE id = ?",
             (utc_now(), reset["id"]),
         )
+        # Quem abriu o link provou que o e-mail é seu: vale como confirmação.
         conn.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
+            "UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?",
             (hash_password(payload.password), reset["user_id"]),
         )
         # Senha nova: encerra as sessões abertas em outros lugares.

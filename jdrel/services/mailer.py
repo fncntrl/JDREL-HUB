@@ -77,29 +77,47 @@ def send_mail(to: str, subject: str, text: str, html_body: str | None = None) ->
         raise MailError(f"Não foi possível enviar o e-mail ({str(exc)[:160]}).")
 
 
-def password_reset_email(name: str, link: str, minutes: int) -> tuple[str, str, str]:
-    """(assunto, texto, html) do e-mail de recuperação de senha."""
+def _link_email(name: str, intro: str, button: str, link: str, note: str) -> tuple[str, str]:
+    """(texto, html) de um e-mail com um único link de ação."""
     greeting = f"Olá, {name}!" if name else "Olá!"
-    subject = "JDREL HUB · Criar uma nova senha"
-    text = (
-        f"{greeting}\n\n"
-        "Recebemos um pedido para criar uma nova senha no JDREL HUB.\n"
-        f"Abra o link abaixo (vale por {minutes} minutos e só funciona uma vez):\n\n"
-        f"{link}\n\n"
-        "Se não foi você, ignore este e-mail: a sua senha continua a mesma.\n"
-    )
+    text = f"{greeting}\n\n{intro}\nAbra o link abaixo:\n\n{link}\n\n{note}\n"
     safe_link = html.escape(link, quote=True)
     html_body = f"""<!doctype html>
 <html lang="pt-BR"><body style="font-family:Arial,sans-serif;background:#f4f5f9;padding:24px;color:#1d2238">
   <div style="max-width:480px;margin:auto;background:#fff;border-radius:10px;padding:28px">
     <h2 style="margin-top:0">JDREL HUB</h2>
     <p>{html.escape(greeting)}</p>
-    <p>Recebemos um pedido para criar uma nova senha no JDREL HUB.</p>
+    <p>{html.escape(intro)}</p>
     <p style="text-align:center;margin:28px 0">
-      <a href="{safe_link}" style="background:#ff7b00;color:#fff;text-decoration:none;padding:12px 22px;border-radius:7px;font-weight:bold">Criar nova senha</a>
+      <a href="{safe_link}" style="background:#ff7b00;color:#fff;text-decoration:none;padding:12px 22px;border-radius:7px;font-weight:bold">{html.escape(button)}</a>
     </p>
-    <p style="font-size:13px;color:#555">O link vale por {minutes} minutos e só funciona uma vez.
-    Se não foi você, ignore este e-mail: a sua senha continua a mesma.</p>
+    <p style="font-size:13px;color:#555">{html.escape(note)}</p>
   </div>
 </body></html>"""
-    return subject, text, html_body
+    return text, html_body
+
+
+def password_reset_email(name: str, link: str, minutes: int) -> tuple[str, str, str]:
+    """(assunto, texto, html) do e-mail de recuperação de senha."""
+    text, html_body = _link_email(
+        name,
+        "Recebemos um pedido para criar uma nova senha no JDREL HUB.",
+        "Criar nova senha",
+        link,
+        f"O link vale por {minutes} minutos e só funciona uma vez. "
+        "Se não foi você, ignore este e-mail: a sua senha continua a mesma.",
+    )
+    return "JDREL HUB · Criar uma nova senha", text, html_body
+
+
+def email_confirmation_email(name: str, link: str, hours: int) -> tuple[str, str, str]:
+    """(assunto, texto, html) do e-mail que confirma o cadastro."""
+    text, html_body = _link_email(
+        name,
+        "Recebemos o cadastro deste e-mail no JDREL HUB. Confirme que o e-mail é seu para ativar a conta.",
+        "Confirmar e-mail",
+        link,
+        f"O link vale por {hours} horas e só funciona uma vez. "
+        "Se não foi você, ignore este e-mail: a conta não será ativada.",
+    )
+    return "JDREL HUB · Confirme o seu e-mail", text, html_body

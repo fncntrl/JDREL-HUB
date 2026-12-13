@@ -1,6 +1,9 @@
-fastapi>=0.115,<1.0
-uvicorn[standard]>=0.30,<1.0
-python-multipart>=0.0.9
-httpx>=0.27,<1.0
-python-dotenv>=1.0,<2.0
-cryptography>=51,<52
+# Versões exatas, as mesmas testadas localmente (pytest + pip-audit sem
+# vulnerabilidades conhecidas). Para atualizar: mude a versão aqui, rode os
+# testes e o pip-audit, e só então publique.
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
+python-multipart==0.0.34
+httpx==0.29.0
+python-dotenv==1.2.4
+cryptography==51.0.1
