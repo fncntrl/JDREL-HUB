@@ -1,10 +1,10 @@
 const $ = (id) => document.getElementById(id);
 const state = {
   user: null, view: 'support', attendanceId: null, startedAt: 0, timer: null,
-  displayStream: null, micStream: null, chunkers: [], videoRecorder: null, videoChunks: [],
-  videoStopPromise: null, capturedFrames: [], lastFramePixels: null, lastFrameSecond: 0,
+  displayStream: null, micStream: null, chunkers: [], videoRecorder: null, maxVideoMb: 500,
+  capturedFrames: [], lastFramePixels: null, lastFrameSecond: 0,
   frameTimer: null, stopping: false, transcripts: [], analysis: null, articles: [],
-  currentAudioBlobs: { cliente: [], tecnico: [] }, audioUrls: [], frameIndex: 0,
+  fullRecorders: {}, frameIndex: 0,
 };
 
 async function api(url, options = {}) {
@@ -85,6 +85,7 @@ async function refreshStatus() {
     $('groqBadge').innerHTML = `<i></i> GROQ · ${data.groq_configured ? 'ATIVA' : 'não configurada'}`;
     $('geminiBadge').innerHTML = `<i></i> GEMINI · ${data.gemini_configured ? 'ATIVO' : 'não configurado'}`;
     $('knowledgeCount').textContent = data.knowledge_count || 0;
+    if (data.max_video_mb) { state.maxVideoMb = data.max_video_mb; updateVideoEstimate(); }
     $('settingsKnowledgeCount').textContent = `${data.knowledge_count || 0} artigos`;
   } catch (_) { /* status visual permanece em modo não configurado */ }
 }
@@ -158,6 +159,9 @@ async function startCapture() {
     return;
   }
   state.displayStream = display;
+  // Conteúdo de tela: o codificador prioriza nitidez (textos, mensagens de erro) em vez de movimento.
+  const displayVideoTrack = display.getVideoTracks()[0];
+  if (displayVideoTrack && 'contentHint' in displayVideoTrack) displayVideoTrack.contentHint = 'detail';
   let mic = null;
   try {
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -178,7 +182,8 @@ async function startCapture() {
   }
 
   state.startedAt = Date.now();
-  state.videoStopPromise = null;
+  state.videoRecorder = null;
+  resetScreenThumb();
   state.stopping = false;
   state.transcripts = [];
   state.analysis = null;
@@ -186,7 +191,9 @@ async function startCapture() {
   state.capturedFrames = [];
   state.lastFramePixels = null;
   state.lastFrameSecond = 0;
-  state.currentAudioBlobs = { cliente: [], tecnico: [] };
+  state.fullRecorders = {};
+  Object.values(audioPlayers).forEach((player) => player.reset());
+  ['cliente', 'tecnico'].forEach((source) => updatePill(AUDIO_SOURCES[source].pill, 'INATIVO', false));
   state.frameIndex = 0;
   $('technicianNotes').value = '';
   $('sgdOutput').value = '';
@@ -216,7 +223,10 @@ async function startCapture() {
     setStatus('systemStatus', 'systemDot', 'ATIVO', true);
     updatePill('clientAudioPill', 'ATIVO', true);
     $('clientAudioInfo').textContent = 'Áudio capturado do compartilhamento de tela';
-    state.chunkers.push(createAudioChunker(new MediaStream([systemTrack]), 'cliente'));
+    const clientStream = new MediaStream([systemTrack]);
+    state.chunkers.push(createAudioChunker(clientStream, 'cliente'));
+    state.fullRecorders.cliente = startFullRecorder(clientStream);
+    audioPlayers.cliente.startLive(clientStream);
   } else {
     setStatus('systemStatus', 'systemDot', 'INDISPONÍVEL', false);
     updatePill('clientAudioPill', 'INDISPONÍVEL', false);
@@ -226,7 +236,10 @@ async function startCapture() {
     setStatus('micStatus', 'micDot', 'ATIVO', true);
     updatePill('techAudioPill', 'ATIVO', true);
     $('techAudioInfo').textContent = 'Microfone do técnico capturado separadamente';
-    state.chunkers.push(createAudioChunker(new MediaStream([mic.getAudioTracks()[0]]), 'tecnico'));
+    const techStream = new MediaStream([mic.getAudioTracks()[0]]);
+    state.chunkers.push(createAudioChunker(techStream, 'tecnico'));
+    state.fullRecorders.tecnico = startFullRecorder(techStream);
+    audioPlayers.tecnico.startLive(techStream);
   } else {
     setStatus('micStatus', 'micDot', 'INDISPONÍVEL', false);
     updatePill('techAudioPill', 'INDISPONÍVEL', false);
@@ -234,7 +247,8 @@ async function startCapture() {
   }
   setStatus('screenStatus', 'screenDot', 'ATIVA', true);
   setStatus('recordStatus', 'recordDot', 'EM ANDAMENTO', true);
-  if ($('saveScreenVideo').checked) startScreenRecorder(display.getVideoTracks()[0]);
+  if ($('saveScreenVideo').checked) state.videoRecorder = startScreenRecorder(display.getVideoTracks()[0], selectedVideoQuality());
+  setVideoOptionsLocked(true);
 
   state.timer = setInterval(() => { $('timer').textContent = fmtDuration((Date.now() - state.startedAt) / 1000); }, 1000);
   captureFrameIfRelevant();
@@ -243,54 +257,613 @@ async function startCapture() {
   toast('Atendimento iniciado. A transcrição é enviada em blocos de aproximadamente 10 segundos. Confira se a Groq está configurada.', 'success');
 }
 
+// ============================================================
+// PLAYER DE ÁUDIO COM FORMA DE ONDA
+// Durante a captura mostra o nível do áudio ao vivo; ao encerrar,
+// vira um player da gravação completa (local e salva no servidor).
+// ============================================================
+const AUDIO_SOURCES = {
+  cliente: { card: 'clientAudioCard', audio: 'clientAudioPreview', info: 'clientAudioInfo', pill: 'clientAudioPill' },
+  tecnico: { card: 'techAudioCard', audio: 'techAudioPreview', info: 'techAudioInfo', pill: 'techAudioPill' },
+};
+const audioPlayers = {};
+let sharedAudioCtx = null;
+
+function fmtClock(seconds) {
+  const total = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const h = Math.floor(total / 3600);
+  const mm = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
+  const ss = String(total % 60).padStart(2, '0');
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function fmtBytes(bytes) {
+  if (!bytes) return '0 KB';
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+// Reamostra amplitudes para `count` barras (máximo de cada faixa; estica se houver poucas).
+function resamplePeaks(peaks, count) {
+  const n = peaks.length;
+  if (!n || count <= 0) return [];
+  const out = new Array(count);
+  for (let i = 0; i < count; i += 1) {
+    const start = Math.floor((i * n) / count);
+    const end = Math.max(start + 1, Math.floor(((i + 1) * n) / count));
+    let max = 0;
+    for (let j = start; j < end && j < n; j += 1) if (peaks[j] > max) max = peaks[j];
+    out[i] = max;
+  }
+  return out;
+}
+
+function createAudioPlayer(source) {
+  const cfg = AUDIO_SOURCES[source];
+  const card = $(cfg.card);
+  const audio = $(cfg.audio);
+  const root = card.querySelector('.ap');
+  const playBtn = root.querySelector('.ap-play');
+  const wave = root.querySelector('.ap-wave');
+  const canvas = wave.querySelector('canvas');
+  const timeEl = root.querySelector('.ap-time');
+  const download = root.querySelector('.ap-download');
+
+  let peaks = [];
+  let livePeaks = [];
+  let knownDuration = 0;
+  let objectUrl = null;
+  let liveCleanup = null;
+  let liveStartedAt = 0;
+  let raf = 0;
+  let fixingDuration = false;
+  let dragging = false;
+
+  const stateOf = () => root.dataset.state;
+  const duration = () => (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : knownDuration);
+
+  function setState(next) {
+    root.dataset.state = next;
+    card.classList.toggle('is-live', next === 'live');
+    card.classList.toggle('is-ready', next === 'ready');
+    playBtn.disabled = next !== 'ready';
+    wave.tabIndex = next === 'ready' ? 0 : -1;
+    if (next !== 'ready') root.classList.remove('is-playing');
+  }
+
+  function updateTime() {
+    if (stateOf() === 'live') { timeEl.textContent = fmtClock((Date.now() - liveStartedAt) / 1000); return; }
+    if (stateOf() !== 'ready') { timeEl.textContent = '00:00'; return; }
+    const total = duration();
+    const current = fixingDuration ? 0 : audio.currentTime;
+    timeEl.textContent = `${fmtClock(current)} / ${fmtClock(total)}`;
+    wave.setAttribute('aria-valuenow', String(total ? Math.round((current / total) * 100) : 0));
+  }
+
+  function draw() {
+    const width = wave.clientWidth;
+    const height = wave.clientHeight;
+    if (!width || !height) return;
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const current = stateOf();
+    if (current === 'idle') return;
+
+    const accent = getComputedStyle(card).getPropertyValue('--accent').trim() || '#4cd5a4';
+    const barWidth = 2;
+    const step = 4;
+    const padding = 6;
+    const count = Math.max(1, Math.floor((width - padding * 2) / step));
+    const mid = height / 2;
+    const maxBar = height - 12;
+
+    let bars;
+    let startX = padding;
+    if (current === 'live') {
+      bars = livePeaks.slice(-count);
+      startX = padding + (count - bars.length) * step; // cresce da direita para a esquerda
+    } else {
+      bars = peaks.length ? resamplePeaks(peaks, count) : new Array(count).fill(0.1);
+    }
+
+    const total = duration();
+    const progress = current === 'ready' && total ? Math.min(1, (fixingDuration ? 0 : audio.currentTime) / total) : 0;
+    const playedUntil = startX + progress * bars.length * step;
+
+    // linha de base
+    ctx.fillStyle = 'rgba(170,180,193,.12)';
+    ctx.fillRect(padding, mid - 0.5, width - padding * 2, 1);
+
+    for (let i = 0; i < bars.length; i += 1) {
+      const x = startX + i * step;
+      const barHeight = Math.max(2, Math.min(1, bars[i]) * maxBar);
+      if (current === 'live') {
+        ctx.globalAlpha = 0.25 + 0.75 * ((i + 1) / bars.length);
+        ctx.fillStyle = accent;
+      } else {
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = x + barWidth <= playedUntil ? accent : 'rgba(170,180,193,.30)';
+      }
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, mid - barHeight / 2, barWidth, barHeight, 1);
+      else ctx.rect(x, mid - barHeight / 2, barWidth, barHeight);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    if (current === 'ready' && progress > 0) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(Math.min(width - padding, playedUntil), 5, 1.5, height - 10);
+    }
+  }
+
+  function renderLoop() {
+    updateTime();
+    draw();
+    if (!audio.paused) raf = requestAnimationFrame(renderLoop);
+  }
+
+  // Gravações WebM do MediaRecorder não informam a duração; força o navegador a calculá-la.
+  audio.addEventListener('loadedmetadata', () => {
+    if (!Number.isFinite(audio.duration)) {
+      fixingDuration = true;
+      audio.currentTime = 1e101;
+    }
+    updateTime(); draw();
+  });
+  audio.addEventListener('durationchange', () => {
+    if (fixingDuration && Number.isFinite(audio.duration)) {
+      fixingDuration = false;
+      audio.currentTime = 0;
+    }
+    updateTime(); draw();
+  });
+  audio.addEventListener('play', () => {
+    Object.values(audioPlayers).forEach((other) => { if (other.audio !== audio) other.pause(); });
+    root.classList.add('is-playing');
+    playBtn.setAttribute('aria-label', 'Pausar');
+    cancelAnimationFrame(raf); renderLoop();
+  });
+  audio.addEventListener('pause', () => {
+    root.classList.remove('is-playing');
+    playBtn.setAttribute('aria-label', 'Reproduzir');
+    cancelAnimationFrame(raf); updateTime(); draw();
+  });
+  audio.addEventListener('ended', () => { audio.currentTime = 0; updateTime(); draw(); });
+  audio.addEventListener('timeupdate', () => { if (audio.paused) { updateTime(); draw(); } });
+  audio.addEventListener('error', () => {
+    if (stateOf() === 'ready' || stateOf() === 'loading') {
+      toast(`Não foi possível carregar a gravação de ${source}.`, 'error');
+    }
+  });
+
+  playBtn.addEventListener('click', () => {
+    if (stateOf() !== 'ready') return;
+    if (audio.paused) audio.play().catch((error) => toast(`Falha ao reproduzir: ${error.message}`, 'error'));
+    else audio.pause();
+  });
+
+  const seekFromEvent = (event) => {
+    const total = duration();
+    if (stateOf() !== 'ready' || !total || fixingDuration) return;
+    const rect = wave.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left - 6) / Math.max(1, rect.width - 12)));
+    audio.currentTime = ratio * total;
+    updateTime(); draw();
+  };
+  wave.addEventListener('pointerdown', (event) => {
+    if (stateOf() !== 'ready') return;
+    dragging = true; wave.setPointerCapture(event.pointerId); seekFromEvent(event);
+  });
+  wave.addEventListener('pointermove', (event) => { if (dragging) seekFromEvent(event); });
+  wave.addEventListener('pointerup', () => { dragging = false; });
+  wave.addEventListener('pointercancel', () => { dragging = false; });
+  wave.addEventListener('keydown', (event) => {
+    if (stateOf() !== 'ready') return;
+    const total = duration();
+    if (event.key === 'ArrowRight' && total) { audio.currentTime = Math.min(total, audio.currentTime + 5); event.preventDefault(); }
+    else if (event.key === 'ArrowLeft') { audio.currentTime = Math.max(0, audio.currentTime - 5); event.preventDefault(); }
+    else if (event.key === ' ' || event.key === 'Enter') { playBtn.click(); event.preventDefault(); }
+  });
+
+  if (window.ResizeObserver) new ResizeObserver(() => draw()).observe(wave);
+
+  function releaseSource() {
+    audio.pause();
+    if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+    audio.removeAttribute('src');
+    audio.load();
+    download.classList.add('hidden');
+    download.removeAttribute('href');
+    fixingDuration = false;
+  }
+
+  return {
+    audio,
+    pause: () => audio.pause(),
+
+    reset() {
+      liveCleanup?.(); liveCleanup = null;
+      releaseSource();
+      peaks = []; livePeaks = []; knownDuration = 0;
+      setState('idle'); updateTime(); draw();
+    },
+
+    // Mostra o nível do áudio ao vivo enquanto grava.
+    startLive(stream) {
+      this.reset();
+      liveStartedAt = Date.now();
+      setState('live');
+      let analyser = null;
+      let node = null;
+      try {
+        sharedAudioCtx = sharedAudioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        sharedAudioCtx.resume().catch(() => {});
+        node = sharedAudioCtx.createMediaStreamSource(stream);
+        analyser = sharedAudioCtx.createAnalyser();
+        analyser.fftSize = 1024;
+        node.connect(analyser); // não conecta à saída: nada é reproduzido nos alto-falantes
+      } catch (_) { analyser = null; }
+      const buffer = analyser ? new Float32Array(analyser.fftSize) : null;
+      const interval = setInterval(() => {
+        let level = 0;
+        if (analyser) {
+          analyser.getFloatTimeDomainData(buffer);
+          let sum = 0;
+          for (let i = 0; i < buffer.length; i += 1) sum += buffer[i] * buffer[i];
+          level = Math.min(1, Math.sqrt(Math.sqrt(sum / buffer.length)) * 1.5);
+        }
+        livePeaks.push(level);
+        updateTime(); draw();
+      }, 100);
+      liveCleanup = () => { clearInterval(interval); try { node?.disconnect(); } catch (_) { /* já desconectado */ } };
+    },
+
+    // Encerra o modo ao vivo e devolve as amplitudes compactadas (para salvar no servidor).
+    stopLive() {
+      liveCleanup?.(); liveCleanup = null;
+      peaks = livePeaks.slice();
+      knownDuration = (Date.now() - liveStartedAt) / 1000;
+      setState('loading'); updateTime(); draw();
+      return resamplePeaks(peaks, 600).map((value) => Math.round(value * 1000) / 1000);
+    },
+
+    isLive: () => stateOf() === 'live',
+
+    // Carrega uma gravação (URL local de Blob ou do servidor) no player.
+    setRecording({ url, peaks: newPeaks, duration: newDuration, name, isObjectUrl = false }) {
+      releaseSource();
+      if (isObjectUrl) objectUrl = url;
+      if (Array.isArray(newPeaks) && newPeaks.length) peaks = newPeaks;
+      knownDuration = Number(newDuration) || knownDuration;
+      audio.src = url;
+      download.href = url;
+      download.download = name || `${source}.webm`;
+      download.classList.remove('hidden');
+      setState('ready'); updateTime(); draw();
+    },
+  };
+}
+
+// Grava a fonte inteira, sem cortes, para a prévia completa ao encerrar.
+function startFullRecorder(stream) {
+  if (!window.MediaRecorder) return null;
+  const mimeType = chooseMime(['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'], '');
+  let rec;
+  try { rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream); }
+  catch (_) { return null; }
+  const chunks = [];
+  rec.ondataavailable = (event) => { if (event.data?.size) chunks.push(event.data); };
+  const done = new Promise((resolve) => {
+    rec.onstop = () => resolve(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }));
+  });
+  rec.start(5000);
+  return { stop: () => { if (rec.state !== 'inactive') rec.stop(); return done; } };
+}
+
+function setAudioInfo(source, text) { $(AUDIO_SOURCES[source].info).textContent = text; }
+
+async function finalizeAudioPreview(source, blob, peaks, durationSeconds) {
+  const player = audioPlayers[source];
+  if (!blob || blob.size < 500) {
+    player.reset();
+    setAudioInfo(source, 'Nenhum áudio foi gravado nesta fonte');
+    return;
+  }
+  const extension = blob.type.includes('mp4') ? 'mp4' : 'webm';
+  const name = `${source}-${(state.attendanceId || 'atendimento').slice(0, 8)}.${extension}`;
+  player.setRecording({ url: URL.createObjectURL(blob), peaks, duration: durationSeconds, name, isObjectUrl: true });
+  setAudioInfo(source, `Gravação completa · ${fmtBytes(blob.size)} · enviando ao servidor…`);
+  try {
+    const form = new FormData();
+    form.append('file', blob, name);
+    form.append('peaks', JSON.stringify(peaks));
+    form.append('duration', String(durationSeconds));
+    await api(`/api/attendances/${state.attendanceId}/files/audio_${source}`, { method: 'POST', body: form });
+    setAudioInfo(source, `Gravação completa salva · ${fmtBytes(blob.size)}`);
+    updatePill(AUDIO_SOURCES[source].pill, 'SALVO', true);
+  } catch (error) {
+    setAudioInfo(source, `Prévia disponível só neste navegador · falha ao salvar: ${error.message}`);
+    updatePill(AUDIO_SOURCES[source].pill, 'NÃO SALVO', false);
+  }
+}
+
+// ============================================================
+// GRAVAÇÃO DA TELA — MINIATURA E MODAL
+// Ao encerrar, a gravação aparece em miniatura na área de pré-visualização;
+// fica salva no servidor e volta a aparecer ao abrir o atendimento no histórico.
+// ============================================================
+const screenRec = { url: '', objectUrl: '', duration: 0, bytes: 0, name: '' };
+
+// Gravações WebM do MediaRecorder não informam a duração: força o navegador a calculá-la.
+function ensureMediaDuration(media, onReady) {
+  const done = () => onReady?.(Number.isFinite(media.duration) ? media.duration : 0);
+  const onMeta = () => {
+    if (Number.isFinite(media.duration)) { done(); return; }
+    const onChange = () => {
+      if (!Number.isFinite(media.duration)) return;
+      media.removeEventListener('durationchange', onChange);
+      media.currentTime = 0;
+      done();
+    };
+    media.addEventListener('durationchange', onChange);
+    media.currentTime = 1e101;
+  };
+  media.addEventListener('loadedmetadata', onMeta, { once: true });
+}
+
+function setScreenRecStatus(text, kind = '') {
+  const el = $('screenRecStatus');
+  el.textContent = text;
+  el.className = `rec-thumb-status ${kind}`;
+}
+
+function updateScreenRecMeta() {
+  $('screenRecDuration').textContent = fmtClock(screenRec.duration);
+  $('screenRecMeta').textContent = `${fmtClock(screenRec.duration)} · ${fmtBytes(screenRec.bytes)}`;
+}
+
+function resetScreenThumb() {
+  closeVideoModal();
+  const modalPlayer = $('videoModalPlayer');
+  modalPlayer.removeAttribute('src');
+  modalPlayer.load();
+  const thumbVideo = $('screenRecVideo');
+  thumbVideo.removeAttribute('src');
+  thumbVideo.removeAttribute('poster');
+  thumbVideo.load();
+  if (screenRec.objectUrl) URL.revokeObjectURL(screenRec.objectUrl);
+  Object.assign(screenRec, { url: '', objectUrl: '', duration: 0, bytes: 0, name: '' });
+  $('screenRecThumb').classList.add('hidden');
+}
+
+function showScreenThumb({ url, isObjectUrl = false, duration = 0, bytes = 0, poster = '', name = 'gravacao-tela.webm', status = '', statusKind = '' }) {
+  resetScreenThumb();
+  Object.assign(screenRec, { url, objectUrl: isObjectUrl ? url : '', duration: Number(duration) || 0, bytes: Number(bytes) || 0, name });
+
+  const thumbVideo = $('screenRecVideo');
+  if (poster) thumbVideo.poster = poster;
+  ensureMediaDuration(thumbVideo, (realDuration) => {
+    if (realDuration) { screenRec.duration = realDuration; updateScreenRecMeta(); }
+    // Sem pôster: mostra um quadro do início do vídeo como miniatura.
+    if (!poster && realDuration) thumbVideo.currentTime = Math.min(1, realDuration / 10);
+  });
+  thumbVideo.src = url;
+
+  const download = $('screenRecDownload');
+  download.href = url;
+  download.download = name;
+
+  updateScreenRecMeta();
+  setScreenRecStatus(status, statusKind);
+  $('screenVideo').classList.add('hidden');
+  $('screenPreview').querySelector('.preview-placeholder')?.classList.add('hidden');
+  $('screenRecThumb').classList.remove('hidden');
+}
+
+let videoModalReturnFocus = null;
+
+function openVideoModal() {
+  if (!screenRec.url) return;
+  const player = $('videoModalPlayer');
+  videoModalReturnFocus = document.activeElement;
+  $('videoModalInfo').textContent = `${fmtClock(screenRec.duration)} · ${fmtBytes(screenRec.bytes)}`;
+  player.poster = $('screenRecVideo').getAttribute('poster') || '';
+  if (player.getAttribute('src') !== screenRec.url) {
+    ensureMediaDuration(player, () => player.play().catch(() => {}));
+    player.src = screenRec.url;
+  } else {
+    player.play().catch(() => {});
+  }
+  $('videoModal').classList.remove('hidden');
+  $('videoModalClose').focus();
+}
+
+function closeVideoModal() {
+  const modal = $('videoModal');
+  if (modal.classList.contains('hidden')) return;
+  const player = $('videoModalPlayer');
+  player.pause();
+  modal.classList.add('hidden');
+  videoModalReturnFocus?.focus?.();
+}
+
+$('screenRecOpen').addEventListener('click', openVideoModal);
+$('screenRecWatch').addEventListener('click', openVideoModal);
+$('videoModalClose').addEventListener('click', closeVideoModal);
+$('videoModal').addEventListener('click', (event) => { if (event.target === $('videoModal')) closeVideoModal(); });
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeVideoModal(); });
+
+// Perfis de qualidade da gravação da tela (bitrate alvo do codificador).
+const VIDEO_QUALITY = {
+  economy: { label: 'Econômica', bitsPerSecond: 600000 },
+  high: { label: 'Alta', bitsPerSecond: 1500000 },
+  max: { label: 'Máxima', bitsPerSecond: 2500000 },
+};
+const VIDEO_QUALITY_KEY = 'jdrel.screenVideoQuality';
+
+function selectedVideoQuality() {
+  const value = $('screenVideoQuality').value;
+  return VIDEO_QUALITY[value] ? value : 'high';
+}
+
+// Mostra quanto ocupa por minuto e quantos minutos cabem no limite do servidor.
+function updateVideoEstimate() {
+  const enabled = $('saveScreenVideo').checked;
+  $('screenVideoQuality').closest('.video-options').classList.toggle('is-off', !enabled);
+  const { bitsPerSecond } = VIDEO_QUALITY[selectedVideoQuality()];
+  const mbPerMinute = (bitsPerSecond * 60) / 8 / (1024 * 1024);
+  const minutes = Math.floor((state.maxVideoMb || 500) / mbPerMinute);
+  const fit = minutes >= 60 ? `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, '0')}` : `${minutes} min`;
+  $('screenVideoEstimate').textContent = enabled ? `até ~${mbPerMinute.toFixed(1)} MB/min · cabe ~${fit}` : 'Vídeo da tela não será salvo';
+}
+
+function setVideoOptionsLocked(locked) {
+  $('saveScreenVideo').disabled = locked;
+  $('screenVideoQuality').disabled = locked;
+}
+
+try {
+  const saved = localStorage.getItem(VIDEO_QUALITY_KEY);
+  if (saved && VIDEO_QUALITY[saved]) $('screenVideoQuality').value = saved;
+} catch (_) { /* armazenamento local indisponível */ }
+$('screenVideoQuality').addEventListener('change', () => {
+  try { localStorage.setItem(VIDEO_QUALITY_KEY, selectedVideoQuality()); } catch (_) { /* ignora */ }
+  updateVideoEstimate();
+});
+$('saveScreenVideo').addEventListener('change', updateVideoEstimate);
+updateVideoEstimate();
+
+// Grava a tela durante o atendimento. Retorna { stop(): Promise<Blob> }.
+function startScreenRecorder(videoTrack, qualityKey = 'high') {
+  if (!videoTrack || !window.MediaRecorder) return null;
+  const quality = VIDEO_QUALITY[qualityKey] || VIDEO_QUALITY.high;
+  // AV1 comprime melhor, mas exige mais processador: só nas qualidades altas e em máquinas com 8+ núcleos.
+  const allowAv1 = qualityKey !== 'economy' && (navigator.hardwareConcurrency || 0) >= 8;
+  const candidates = [
+    ...(allowAv1 ? ['video/webm;codecs=av01'] : []),
+    'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm',
+  ].filter((type) => MediaRecorder.isTypeSupported(type));
+  const stream = new MediaStream([videoTrack]);
+  const chunks = [];
+  let rec = null;
+  let lastError = null;
+  for (const mimeType of [...candidates, '']) {
+    try {
+      const options = { videoBitsPerSecond: quality.bitsPerSecond };
+      if (mimeType) options.mimeType = mimeType;
+      rec = new MediaRecorder(stream, options);
+      break;
+    } catch (error) { lastError = error; }
+  }
+  if (!rec) {
+    toast(`A gravação de vídeo não pôde iniciar: ${lastError?.message || 'formato não suportado'}`, 'error');
+    return null;
+  }
+  rec.ondataavailable = (event) => { if (event.data?.size) chunks.push(event.data); };
+  const done = new Promise((resolve) => {
+    rec.onstop = () => resolve(new Blob(chunks, { type: rec.mimeType || 'video/webm' }));
+  });
+  rec.start(5000);
+  return { stop: () => { if (rec.state !== 'inactive') rec.stop(); return done; } };
+}
+
+async function finalizeScreenPreview(blob, durationSeconds, poster) {
+  if (!blob || !blob.size) return;
+  const name = `tela-${(state.attendanceId || 'atendimento').slice(0, 8)}.webm`;
+  showScreenThumb({
+    url: URL.createObjectURL(blob), isObjectUrl: true, duration: durationSeconds, bytes: blob.size,
+    poster, name, status: 'Enviando ao servidor…', statusKind: 'busy',
+  });
+  const limitBytes = (state.maxVideoMb || 500) * 1024 * 1024;
+  if (blob.size > limitBytes) {
+    setScreenRecStatus(`Maior que o limite de ${state.maxVideoMb || 500} MB · não foi salva no servidor; use "Baixar" para guardar`, 'warn');
+    return;
+  }
+  try {
+    const form = new FormData();
+    form.append('file', blob, name);
+    form.append('duration', String(durationSeconds));
+    await api(`/api/attendances/${state.attendanceId}/files/screen_recording`, { method: 'POST', body: form });
+    setScreenRecStatus('Salva no servidor', 'ok');
+  } catch (error) {
+    setScreenRecStatus(`Só neste navegador · falha ao salvar: ${error.message}`, 'warn');
+  }
+}
+
+// Grava o áudio em trechos de ~10 s SEM interrupção: o próximo gravador começa
+// antes de o anterior parar, e o envio/transcrição roda numa fila separada.
+// (Antes, a gravação ficava parada enquanto o trecho anterior era transcrito,
+// e as falas desse intervalo se perdiam.)
 function createAudioChunker(stream, source) {
   const mimeType = chooseMime(['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'], '');
+  const CHUNK_MS = 10000;
   let running = true;
-  let recorder = null;
+  let current = null;
   let timer = null;
   let part = 0;
-  let processing = false;
-  let resolveStopped;
-  const stopped = new Promise((resolve) => { resolveStopped = resolve; });
+  let uploadQueue = Promise.resolve();
+  const pendingStops = new Set();
 
-  const begin = () => {
-    if (!running) { if (!processing) resolveStopped(); return; }
+  const enqueueUpload = (blob, offset) => {
+    const index = part++;
+    uploadQueue = uploadQueue
+      .then(() => uploadAudioChunk(blob, source, offset, index))
+      .catch((error) => toast(`Falha ao processar áudio ${source}: ${error.message}`, 'error'));
+  };
+
+  const startRecorder = () => {
     let rec;
     try { rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream); }
-    catch (error) { toast(`Falha ao iniciar gravação de ${source}: ${error.message}`, 'error'); running = false; resolveStopped(); return; }
-    recorder = rec;
+    catch (error) { toast(`Falha ao iniciar gravação de ${source}: ${error.message}`, 'error'); running = false; return null; }
     const blobs = [];
-    const segmentOffset = (Date.now() - state.startedAt) / 1000;
-    rec.ondataavailable = (event) => { if (event.data?.size) blobs.push(event.data); };
-    rec.onstop = async () => {
-      clearTimeout(timer);
-      recorder = null;
-      processing = true;
-      try {
+    const offset = (Date.now() - state.startedAt) / 1000;
+    const done = new Promise((resolve) => {
+      rec.ondataavailable = (event) => { if (event.data?.size) blobs.push(event.data); };
+      rec.onstop = () => {
         const blob = new Blob(blobs, { type: rec.mimeType || 'audio/webm' });
         if (blob.size > 500) {
-          state.currentAudioBlobs[source] = [blob]; // conserva somente o último trecho na memória do navegador
-          await uploadAudioChunk(blob, source, segmentOffset, part++);
+          enqueueUpload(blob, offset);
         }
-      } catch (error) {
-        toast(`Falha ao processar áudio ${source}: ${error.message}`, 'error');
-      } finally {
-        processing = false;
-        if (running) begin(); else resolveStopped();
-      }
-    };
+        resolve();
+      };
+    });
     rec.start();
-    // Envia blocos menores para a transcrição aparecer mais cedo durante o atendimento.
-    timer = setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, 10000);
+    return { rec, done };
   };
-  begin();
+
+  const stopRecorder = (entry) => {
+    if (!entry) return;
+    pendingStops.add(entry.done);
+    entry.done.then(() => pendingStops.delete(entry.done));
+    if (entry.rec.state !== 'inactive') entry.rec.stop();
+  };
+
+  const rotate = () => {
+    if (!running) return;
+    const previous = current;
+    current = startRecorder(); // inicia o próximo antes de parar o anterior: sem lacuna
+    stopRecorder(previous);
+    if (current) timer = setTimeout(rotate, CHUNK_MS);
+  };
+
+  current = startRecorder();
+  if (current) timer = setTimeout(rotate, CHUNK_MS);
+
   return {
-    stop: () => {
+    stop: async () => {
       running = false;
       clearTimeout(timer);
-      if (recorder?.state === 'recording') recorder.stop();
-      else if (!processing && !recorder) resolveStopped();
-      return stopped;
+      stopRecorder(current);
+      current = null;
+      await Promise.all([...pendingStops]);
+      await uploadQueue;
     },
   };
 }
@@ -313,33 +886,6 @@ async function uploadAudioChunk(blob, source, offset, part) {
     $('transcriptionStatus').textContent = 'Áudio salvo, mas sem transcrição: configure a chave da Groq em Chaves API & Conta.';
   }
   if (result.message && !result.transcribed) toast(result.message, '');
-}
-
-function startScreenRecorder(videoTrack) {
-  if (!videoTrack || !window.MediaRecorder) return;
-  const mimeType = chooseMime(['video/webm;codecs=vp8', 'video/webm'], '');
-  try {
-    state.videoChunks = [];
-    const stream = new MediaStream([videoTrack]);
-    state.videoRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-    state.videoStopPromise = new Promise((resolve) => {
-      state.videoRecorder.ondataavailable = (event) => { if (event.data?.size) state.videoChunks.push(event.data); };
-      state.videoRecorder.onstop = async () => {
-        try {
-          const blob = new Blob(state.videoChunks, { type: state.videoRecorder.mimeType || 'video/webm' });
-          if (blob.size) {
-            const form = new FormData(); form.append('file', blob, 'captura-tela.webm');
-            const result = await api(`/api/attendances/${state.attendanceId}/files/screen_recording`, { method: 'POST', body: form });
-            toast(`Gravação de tela salva (${(result.bytes / 1024 / 1024).toFixed(1)} MB).`, 'success');
-          }
-        } catch (error) { toast(`Não foi possível salvar o vídeo: ${error.message}`, 'error'); }
-        resolve();
-      };
-    });
-    state.videoRecorder.start();
-  } catch (error) {
-    toast(`A gravação de vídeo não pôde iniciar: ${error.message}`, 'error');
-  }
 }
 
 function captureFrameIfRelevant() {
@@ -404,33 +950,45 @@ async function stopCapture() {
   $('transcriptionStatus').textContent = 'Enviando os últimos trechos…';
   clearInterval(state.timer); clearInterval(state.frameTimer);
   $('timer').textContent = fmtDuration((Date.now() - state.startedAt) / 1000);
+  const captureSeconds = (Date.now() - state.startedAt) / 1000;
+  // Para as gravações completas junto com os trechos, para a prévia cobrir tudo.
+  const fullRecordings = Object.entries(state.fullRecorders)
+    .filter(([, recorder]) => recorder)
+    .map(([source, recorder]) => ({ source, peaks: audioPlayers[source].stopLive(), blob: recorder.stop() }));
+  state.fullRecorders = {};
+  // A gravação da tela para junto com o áudio; o primeiro quadro capturado vira a capa da miniatura.
+  const screenBlob = state.videoRecorder ? state.videoRecorder.stop() : null;
+  const screenPoster = state.capturedFrames[0]?.data_url || '';
+  state.videoRecorder = null;
+  // Fonte com medidor ao vivo mas sem gravação completa (navegador recusou): volta ao estado inicial.
+  Object.values(audioPlayers).forEach((player) => { if (player.isLive()) { player.stopLive(); player.reset(); } });
   try {
     await Promise.all(state.chunkers.map((chunker) => chunker.stop()));
     state.chunkers = [];
-    if (state.videoRecorder && state.videoRecorder.state === 'recording') state.videoRecorder.stop();
-    if (state.videoStopPromise) await state.videoStopPromise;
     await saveCapturedFrames();
     await api(`/api/attendances/${state.attendanceId}/finish`, { method: 'POST' });
   } catch (error) { toast(`Ocorreu um erro ao finalizar: ${error.message}`, 'error'); }
 
-  // Prévia local dos trechos, sem combinar as fontes originais.
-  ['cliente', 'tecnico'].forEach((source) => {
-    const blobs = state.currentAudioBlobs[source];
-    const audio = source === 'cliente' ? $('clientAudioPreview') : $('techAudioPreview');
-    if (blobs.length) {
-      const url = URL.createObjectURL(blobs[blobs.length - 1]);
-      state.audioUrls.push(url); audio.src = url; audio.classList.remove('hidden');
-      if (source === 'cliente') $('clientAudioInfo').textContent = 'Prévia do último trecho; arquivos originais separados foram salvos no servidor';
-      else $('techAudioInfo').textContent = 'Prévia do último trecho; arquivos originais separados foram salvos no servidor';
-    }
-  });
+  // Prévias da gravação completa (áudio de cada fonte e tela), salvas no servidor.
+  await Promise.all([
+    ...fullRecordings.map(async ({ source, peaks, blob }) => {
+      try { await finalizeAudioPreview(source, await blob, peaks, captureSeconds); }
+      catch (error) { toast(`Falha ao preparar a prévia de ${source}: ${error.message}`, 'error'); }
+    }),
+    (async () => {
+      if (!screenBlob) return;
+      try { await finalizeScreenPreview(await screenBlob, captureSeconds, screenPoster); }
+      catch (error) { toast(`Falha ao preparar a prévia da tela: ${error.message}`, 'error'); }
+    })(),
+  ]);
   state.displayStream?.getTracks().forEach((track) => track.stop());
   state.micStream?.getTracks().forEach((track) => track.stop());
   state.displayStream = null; state.micStream = null;
   $('screenVideo').srcObject = null;
   $('screenVideo').classList.add('hidden');
-  $('screenPreview').querySelector('.preview-placeholder')?.classList.remove('hidden');
-  $('screenSourceLabel').textContent = 'Captura encerrada';
+  const hasScreenThumb = !$('screenRecThumb').classList.contains('hidden');
+  $('screenPreview').querySelector('.preview-placeholder')?.classList.toggle('hidden', hasScreenThumb);
+  $('screenSourceLabel').textContent = hasScreenThumb ? 'Captura encerrada · gravação da tela salva' : 'Captura encerrada';
   setStatus('systemStatus', 'systemDot', 'ENCERRADO', false);
   setStatus('micStatus', 'micDot', 'ENCERRADO', false);
   setStatus('screenStatus', 'screenDot', 'INATIVA', false);
@@ -440,6 +998,7 @@ async function stopCapture() {
   $('aiState').className = 'state-pill state-warn';
   $('aiState').innerHTML = '<i></i> Aguardando análise';
   $('startBtn').disabled = false;
+  setVideoOptionsLocked(false);
   $('stopBtn').disabled = true;
   $('analyzeBtn').disabled = !state.transcripts.length && !$('technicianNotes').value.trim();
   $('transcriptionStatus').textContent = state.transcripts.length ? `${state.transcripts.length} falas transcritas` : 'Sem transcrição automática · verifique a chave Groq e os erros exibidos';
@@ -614,6 +1173,19 @@ async function openAttendance(id) {
     $('technicianNotes').value = data.notes || '';
     $('sgdOutput').value = data.sgd_text || '';
     renderTranscript();
+    ['cliente', 'tecnico'].forEach((source) => {
+      const media = data.media?.[source];
+      const player = audioPlayers[source];
+      if (media) {
+        player.setRecording({ url: media.url, peaks: media.peaks || [], duration: media.duration || data.duration_seconds || 0, name: `${source}-${data.id.slice(0, 8)}.webm` });
+        setAudioInfo(source, `Gravação completa salva · ${fmtBytes(media.bytes)}`);
+        updatePill(AUDIO_SOURCES[source].pill, 'SALVO', true);
+      } else {
+        player.reset();
+        setAudioInfo(source, 'Nenhuma gravação completa salva neste atendimento');
+        updatePill(AUDIO_SOURCES[source].pill, 'SEM ÁUDIO', false);
+      }
+    });
     if (Object.keys(state.analysis).length) renderAnalysis(state.analysis);
     else $('analysisResult').innerHTML = '<div class="knowledge-empty">Sem análise salva.</div>';
     renderArticles(state.articles);
@@ -629,7 +1201,18 @@ async function openAttendance(id) {
     $('captureState').className = 'state-pill state-idle';
     $('captureState').innerHTML = '<i></i> Histórico carregado';
     $('timer').textContent = fmtDuration(data.duration_seconds || 0);
-    $('screenSourceLabel').textContent = 'Atendimento salvo · gravações ficam no armazenamento privado do servidor';
+    if (data.media?.screen) {
+      showScreenThumb({
+        url: data.media.screen.url, duration: data.media.screen.duration || data.duration_seconds || 0,
+        bytes: data.media.screen.bytes, name: `tela-${data.id.slice(0, 8)}.webm`, status: 'Salva no servidor', statusKind: 'ok',
+      });
+      $('screenSourceLabel').textContent = 'Atendimento salvo · gravação da tela disponível';
+    } else {
+      resetScreenThumb();
+      $('screenVideo').classList.add('hidden');
+      $('screenPreview').querySelector('.preview-placeholder')?.classList.remove('hidden');
+      $('screenSourceLabel').textContent = 'Atendimento salvo · sem gravação da tela';
+    }
     showView('support');
   } catch (error) { toast(error.message, 'error'); }
 }
@@ -699,6 +1282,8 @@ async function loadKnowledgePage() {
     $('knowledgePageList').innerHTML = data.items.length ? data.items.map((item) => `<article class="article-card"><div class="article-card-head"><b>${escapeHtml(item.title)}</b><span class="article-source">${escapeHtml(item.source_name)}</span></div>${safeHttpUrl(item.url) ? `<a href="${escapeHtml(safeHttpUrl(item.url))}" target="_blank" rel="noopener noreferrer">Abrir fonte ↗</a>` : '<span class="article-source">Sem link cadastrado</span>'}</article>`).join('') : '<div class="knowledge-empty">Ainda não existem artigos importados. Um administrador pode carregar um arquivo pela área de configurações.</div>';
   } catch (error) { $('knowledgePageList').innerHTML = `<div class="knowledge-empty">${escapeHtml(error.message)}</div>`; }
 }
+
+Object.keys(AUDIO_SOURCES).forEach((source) => { audioPlayers[source] = createAudioPlayer(source); });
 
 async function boot() {
   try {

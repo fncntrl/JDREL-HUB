@@ -34,7 +34,7 @@
   </div>
 
   <div id="appView" class="app-shell hidden">
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebar">
       <div class="sidebar-brand"><span class="brand-mark">JD</span><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
       <div class="nav-label">ATENDIMENTO</div>
       <button class="nav-item" disabled aria-label="Chat IA ainda não disponível"><span class="nav-icon">▤</span> Chat IA</button>
@@ -56,17 +56,63 @@
           <section class="panel capture-panel">
             <div class="panel-heading"><div><span class="section-kicker">01 · CAPTURA E ANÁLISE</span><h2>Atendimento em andamento</h2><p>Compartilhe sua tela e registre as duas fontes de áudio.</p></div><span id="captureState" class="state-pill state-idle"><i></i> Não iniciado</span></div>
             <div class="capture-actions"><button id="startBtn" class="btn btn-primary"><span class="btn-symbol">▶</span> INICIAR ATENDIMENTO</button><button id="stopBtn" class="btn btn-danger" disabled><span>■</span> Encerrar</button></div>
-            <div class="capture-meta"><div class="meta-item"><span>Tempo de atendimento</span><b id="timer">00:00:00</b></div><div class="meta-item"><span>Quadros capturados</span><b id="frameCount">0</b></div><label class="save-video-check"><input type="checkbox" id="saveScreenVideo" /> Salvar vídeo da tela</label></div>
+            <div class="capture-meta"><div class="meta-item"><span>Tempo de atendimento</span><b id="timer">00:00:00</b></div><div class="meta-item"><span>Quadros capturados</span><b id="frameCount">0</b></div><div class="video-options">
+                <label class="save-video-check"><input type="checkbox" id="saveScreenVideo" checked /> Salvar vídeo da tela</label>
+                <div class="video-quality">
+                  <label for="screenVideoQuality">Qualidade</label>
+                  <select id="screenVideoQuality">
+                    <option value="economy">Econômica</option>
+                    <option value="high" selected>Alta (recomendada)</option>
+                    <option value="max">Máxima</option>
+                  </select>
+                </div>
+                <small id="screenVideoEstimate" class="video-estimate"></small>
+              </div></div>
             <div class="status-grid">
               <div class="status-card"><span class="status-icon">▣</span><div><small>GoTo / Sistema</small><b id="systemStatus" class="status-off">INATIVO</b></div><span id="systemDot" class="status-dot"></span></div>
               <div class="status-card"><span class="status-icon">♬</span><div><small>Microfone</small><b id="micStatus" class="status-off">INATIVO</b></div><span id="micDot" class="status-dot"></span></div>
               <div class="status-card"><span class="status-icon">▧</span><div><small>Captura de tela</small><b id="screenStatus" class="status-off">INATIVA</b></div><span id="screenDot" class="status-dot"></span></div>
               <div class="status-card"><span class="status-icon">◉</span><div><small>Gravação</small><b id="recordStatus" class="status-off">PARADA</b></div><span id="recordDot" class="status-dot"></span></div>
             </div>
-            <div class="screen-preview-wrap"><div class="subheading"><b>Pré-visualização da tela</b><span id="screenSourceLabel">Aguardando compartilhamento</span></div><div class="screen-preview" id="screenPreview"><div class="preview-placeholder"><div class="preview-icon">▧</div><b>Nenhuma tela compartilhada</b><span>Clique em “Iniciar atendimento” para selecionar monitor, janela ou guia.</span></div><video id="screenVideo" autoplay muted playsinline class="hidden"></video></div><div class="capture-hint">ⓘ O navegador abrirá a janela nativa de compartilhamento. Marque “compartilhar áudio” quando essa opção estiver disponível.</div></div>
+            <div class="screen-preview-wrap"><div class="subheading"><b>Pré-visualização da tela</b><span id="screenSourceLabel">Aguardando compartilhamento</span></div><div class="screen-preview" id="screenPreview"><div class="preview-placeholder"><div class="preview-icon">▧</div><b>Nenhuma tela compartilhada</b><span>Clique em “Iniciar atendimento” para selecionar monitor, janela ou guia.</span></div><video id="screenVideo" autoplay muted playsinline class="hidden"></video>
+              <div id="screenRecThumb" class="rec-thumb hidden">
+                <button type="button" class="rec-thumb-media" id="screenRecOpen" aria-label="Assistir gravação da tela">
+                  <video id="screenRecVideo" muted playsinline preload="metadata"></video>
+                  <span class="rec-thumb-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg></span>
+                  <span class="rec-thumb-duration" id="screenRecDuration">00:00</span>
+                </button>
+                <div class="rec-thumb-info">
+                  <small>GRAVAÇÃO DA TELA</small>
+                  <b>Atendimento gravado</b>
+                  <span id="screenRecMeta">—</span>
+                  <span id="screenRecStatus" class="rec-thumb-status"></span>
+                  <div class="rec-thumb-actions">
+                    <button type="button" class="rec-btn rec-btn-primary" id="screenRecWatch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>Assistir</button>
+                    <a class="rec-btn" id="screenRecDownload" download><svg viewBox="0 0 24 24" aria-hidden="true" class="stroke"><path d="M12 4v10m0 0l-4-4m4 4l4-4M5 19h14"/></svg>Baixar</a>
+                  </div>
+                </div>
+              </div></div><div class="capture-hint">ⓘ O navegador abrirá a janela nativa de compartilhamento. Marque “compartilhar áudio” quando essa opção estiver disponível.</div></div>
             <div class="audio-sources">
-              <div class="audio-source source-client"><div class="audio-label"><span class="audio-indicator">♫</span><div><b>ÁUDIO DO CLIENTE (SISTEMA)</b><small id="clientAudioInfo">Aguardando fonte de áudio do compartilhamento</small></div><span id="clientAudioPill" class="mini-pill muted-pill">INATIVO</span></div><audio id="clientAudioPreview" controls class="hidden"></audio></div>
-              <div class="audio-source source-tech"><div class="audio-label"><span class="audio-indicator">♩</span><div><b>ÁUDIO DO TÉCNICO (MICROFONE)</b><small id="techAudioInfo">Aguardando permissão do microfone</small></div><span id="techAudioPill" class="mini-pill muted-pill">INATIVO</span></div><audio id="techAudioPreview" controls class="hidden"></audio></div>
+              <div class="audio-source source-client" id="clientAudioCard">
+                <div class="audio-label"><span class="audio-indicator" aria-hidden="true">♫</span><div><b>ÁUDIO DO CLIENTE (SISTEMA)</b><small id="clientAudioInfo">Aguardando fonte de áudio do compartilhamento</small></div><span id="clientAudioPill" class="mini-pill muted-pill">INATIVO</span></div>
+                <div class="ap" data-state="idle">
+                  <button type="button" class="ap-play" aria-label="Reproduzir áudio do cliente" disabled><svg class="ap-icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg><svg class="ap-icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg><span class="ap-rec-dot" aria-hidden="true"></span></button>
+                  <div class="ap-wave" role="slider" tabindex="-1" aria-label="Posição da reprodução — áudio do cliente" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><canvas></canvas><span class="ap-empty">Sem gravação</span></div>
+                  <span class="ap-time">00:00</span>
+                  <a class="ap-download hidden" download title="Baixar gravação completa" aria-label="Baixar gravação — áudio do cliente"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0l-4-4m4 4l4-4M5 19h14"/></svg></a>
+                </div>
+                <audio id="clientAudioPreview" preload="metadata"></audio>
+              </div>
+              <div class="audio-source source-tech" id="techAudioCard">
+                <div class="audio-label"><span class="audio-indicator" aria-hidden="true">♩</span><div><b>ÁUDIO DO TÉCNICO (MICROFONE)</b><small id="techAudioInfo">Aguardando permissão do microfone</small></div><span id="techAudioPill" class="mini-pill muted-pill">INATIVO</span></div>
+                <div class="ap" data-state="idle">
+                  <button type="button" class="ap-play" aria-label="Reproduzir áudio do técnico" disabled><svg class="ap-icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg><svg class="ap-icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg><span class="ap-rec-dot" aria-hidden="true"></span></button>
+                  <div class="ap-wave" role="slider" tabindex="-1" aria-label="Posição da reprodução — áudio do técnico" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><canvas></canvas><span class="ap-empty">Sem gravação</span></div>
+                  <span class="ap-time">00:00</span>
+                  <a class="ap-download hidden" download title="Baixar gravação completa" aria-label="Baixar gravação — áudio do técnico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0l-4-4m4 4l4-4M5 19h14"/></svg></a>
+                </div>
+                <audio id="techAudioPreview" preload="metadata"></audio>
+              </div>
             </div>
             <div class="transcription-block"><div class="subheading"><b>Transcrição / Notas do Atendimento</b><span id="transcriptionStatus">Aguardando início</span></div><div id="transcriptList" class="transcript-list"><div class="empty-state"><span>✎</span><b>A transcrição aparecerá aqui</b><small>As falas do cliente e do técnico serão identificadas pela origem do áudio.</small></div></div><label class="notes-label" for="technicianNotes">Notas complementares do técnico <small>(opcional — para fatos que não ficaram audíveis ou visíveis)</small></label><textarea id="technicianNotes" class="notes-area" rows="3" placeholder="Informe observações confirmadas, testes realizados ou resultado que não tenha sido capturado..."></textarea></div>
           </section>
@@ -110,6 +156,12 @@
       <section id="macrosView" class="view-section hidden"><div class="page-card"><span class="section-kicker">EM DESENVOLVIMENTO</span><h2>Macros da equipe</h2><p class="muted">A área está reservada para modelos de resposta padronizados. Nesta primeira versão, o foco está na captura, transcrição, análise e registro SGD.</p></div></section>
       <section id="guideView" class="view-section hidden"><div class="page-card guide-card"><span class="section-kicker">GUIA RÁPIDO</span><h2>Como utilizar o Suporte IA</h2><ol><li>Cadastre as chaves Groq e Gemini em <b>Chaves API & Conta</b> (perfil administrador).</li><li>Importe artigos reais da Central de Soluções em TXT, Markdown ou JSON. A integração direta depende de API/exportação autorizada.</li><li>Clique em <b>Iniciar atendimento</b> e selecione a tela, janela ou guia na janela do navegador.</li><li>Marque a opção de compartilhar áudio do sistema quando o navegador apresentar essa opção. Conceda acesso ao microfone.</li><li>O sistema registra as duas fontes separadamente e envia trechos para transcrição conforme a gravação avança.</li><li>Encerre, aguarde o envio dos últimos trechos, inclua notas complementares e clique em analisar.</li><li>Gere o SGD, revise, edite e copie o texto para o sistema oficial.</li></ol><div class="security-callout"><b>Limitações importantes</b><p>A captura de áudio do sistema depende do navegador, sistema operacional e tipo de compartilhamento. O navegador não permite escolher um monitor por script: a seleção ocorre na janela nativa. A análise visual utiliza quadros amostrados (até 12 por atendimento nesta versão), não cada frame do vídeo. Se Groq/Gemini não estiverem configurados, a aplicação salva os dados locais, mas não simula a resposta das IAs.</p></div></div></section>
     </main>
+  </div>
+  <div id="videoModal" class="video-modal hidden" role="dialog" aria-modal="true" aria-labelledby="videoModalTitle">
+    <div class="video-modal-box">
+      <div class="video-modal-head"><div><b id="videoModalTitle">Gravação da tela</b><span id="videoModalInfo"></span></div><button type="button" id="videoModalClose" class="video-modal-close" aria-label="Fechar">✕</button></div>
+      <video id="videoModalPlayer" controls playsinline></video>
+    </div>
   </div>
   <div id="toastHost" class="toast-host" aria-live="polite"></div>
   <script src="/static/app.js"></script>

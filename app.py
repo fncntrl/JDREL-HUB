@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager, contextmanager
+import functools
 import hashlib
 import hmac
 import json
@@ -11,6 +13,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -21,7 +24,8 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -30,7 +34,14 @@ from pydantic import BaseModel, Field
 # ============================================================
 
 BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env", override=True)
+# override=False: variáveis do ambiente (Railway/Docker) têm prioridade sobre o .env.
+load_dotenv(BASE_DIR / ".env", override=False)
+
+DEFAULT_GROQ_MODEL = "whisper-large-v3-turbo"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_CENTRAL_URL = (
+    "https://suporte.dominioatendimento.com/central/faces/central-solucoes.html"
+)
 
 DATA_DIR = Path(os.getenv("APP_DATA_DIR", BASE_DIR / "data")).resolve()
 STORAGE_DIR = Path(os.getenv("APP_STORAGE_DIR", BASE_DIR / "storage")).resolve()
@@ -38,7 +49,7 @@ STORAGE_DIR = Path(os.getenv("APP_STORAGE_DIR", BASE_DIR / "storage")).resolve()
 DB_PATH = DATA_DIR / "app.db"
 
 MAX_AUDIO_MB = int(os.getenv("MAX_AUDIO_UPLOAD_MB", "24"))
-MAX_VIDEO_MB = int(os.getenv("MAX_VIDEO_UPLOAD_MB", "180"))
+MAX_VIDEO_MB = int(os.getenv("MAX_VIDEO_UPLOAD_MB", "500"))
 SESSION_HOURS = int(os.getenv("SESSION_HOURS", "12"))
 
 APP_ENV = os.getenv("APP_ENV", "development").lower()
@@ -57,9 +68,11 @@ def utc_now() -> str:
 
 @contextmanager
 def db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA synchronous = NORMAL")
 
     try:
         yield conn
@@ -71,8 +84,135 @@ def db():
         conn.close()
 
 
+def _migration_1_transcript_segments(conn: sqlite3.Connection) -> None:
+    """Segmentos da transcrição em tabela própria (inserção incremental)."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS transcript_segments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            attendance_id TEXT NOT NULL
+                REFERENCES attendances(id) ON DELETE CASCADE,
+            source TEXT NOT NULL,
+            start REAL NOT NULL DEFAULT 0,
+            "end" REAL,
+            text TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_segments_attendance
+        ON transcript_segments(attendance_id, start);
+        """
+    )
+
+    rows = conn.execute(
+        "SELECT id, transcript_json FROM attendances "
+        "WHERE transcript_json NOT IN ('', '[]')"
+    ).fetchall()
+
+    for row in rows:
+        segments = safe_json(row["transcript_json"], [])
+
+        if isinstance(segments, list):
+            insert_segments(conn, row["id"], segments)
+
+    conn.execute("UPDATE attendances SET transcript_json = '[]'")
+
+
+def _migration_2_knowledge_fts(conn: sqlite3.Connection) -> None:
+    """Índice de texto completo (FTS5) da base de conhecimento."""
+    conn.executescript(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+            title,
+            body,
+            content='knowledge_docs',
+            content_rowid='rowid',
+            tokenize='unicode61 remove_diacritics 2'
+        );
+
+        CREATE TRIGGER IF NOT EXISTS knowledge_docs_ai
+        AFTER INSERT ON knowledge_docs BEGIN
+            INSERT INTO knowledge_fts(rowid, title, body)
+            VALUES (new.rowid, new.title, new.body);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS knowledge_docs_ad
+        AFTER DELETE ON knowledge_docs BEGIN
+            INSERT INTO knowledge_fts(knowledge_fts, rowid, title, body)
+            VALUES ('delete', old.rowid, old.title, old.body);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS knowledge_docs_au
+        AFTER UPDATE ON knowledge_docs BEGIN
+            INSERT INTO knowledge_fts(knowledge_fts, rowid, title, body)
+            VALUES ('delete', old.rowid, old.title, old.body);
+            INSERT INTO knowledge_fts(rowid, title, body)
+            VALUES (new.rowid, new.title, new.body);
+        END;
+
+        INSERT INTO knowledge_fts(knowledge_fts) VALUES ('rebuild');
+        """
+    )
+
+
+MIGRATIONS = [
+    _migration_1_transcript_segments,
+    _migration_2_knowledge_fts,
+]
+
+
+def run_migrations(conn: sqlite3.Connection) -> None:
+    current = conn.execute("PRAGMA user_version").fetchone()[0]
+
+    for version, migration in enumerate(MIGRATIONS, start=1):
+        if version > current:
+            migration(conn)
+            conn.execute(f"PRAGMA user_version = {version}")
+
+
+def insert_segments(
+    conn: sqlite3.Connection,
+    attendance_id: str,
+    segments: list[dict[str, Any]],
+) -> None:
+    conn.executemany(
+        """
+        INSERT INTO transcript_segments(
+            attendance_id, source, start, "end", text
+        )
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                attendance_id,
+                str(seg.get("source", "")),
+                float(seg.get("start") or 0),
+                seg.get("end"),
+                str(seg.get("text", "")),
+            )
+            for seg in segments
+            if isinstance(seg, dict)
+        ],
+    )
+
+
+def load_segments(attendance_id: str) -> list[dict[str, Any]]:
+    with db() as conn:
+        rows = conn.execute(
+            """
+            SELECT source, start, "end", text
+            FROM transcript_segments
+            WHERE attendance_id = ?
+            ORDER BY start, source, id
+            """,
+            (attendance_id,),
+        ).fetchall()
+
+    return [dict(row) for row in rows]
+
+
 def init_db() -> None:
     with db() as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS users (
@@ -143,6 +283,14 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_audit_attendance
             ON audit_log(attendance_id, created_at);
             """
+        )
+
+        run_migrations(conn)
+
+        # Remove sessões vencidas.
+        conn.execute(
+            "DELETE FROM web_sessions WHERE expires_at < ?",
+            (utc_now(),),
         )
 
         # Criação ou atualização do administrador definido no .env.
@@ -227,6 +375,7 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
+@functools.lru_cache(maxsize=1)
 def get_fernet() -> Fernet:
     key_env = os.getenv("SETTINGS_ENCRYPTION_KEY")
 
@@ -256,28 +405,48 @@ def get_fernet() -> Fernet:
 # CONFIGURAÇÕES SALVAS
 # ============================================================
 
+# Cache em memória das configurações já descriptografadas.
+# É invalidado em setting_set; evita consulta + descriptografia a cada requisição.
+_settings_cache: dict[str, str] | None = None
+_settings_lock = threading.Lock()
+
+
+def _load_settings() -> dict[str, str]:
+    global _settings_cache
+
+    with _settings_lock:
+        if _settings_cache is None:
+            with db() as conn:
+                rows = conn.execute(
+                    "SELECT key, value FROM settings"
+                ).fetchall()
+
+            loaded: dict[str, str] = {}
+
+            for row in rows:
+                value = row["value"]
+
+                if row["key"].endswith("_API_KEY") and value:
+                    try:
+                        value = get_fernet().decrypt(value.encode()).decode()
+                    except (InvalidToken, ValueError):
+                        value = ""
+
+                loaded[row["key"]] = value
+
+            _settings_cache = loaded
+
+        return _settings_cache
+
+
 def setting_get(key: str, default: str = "") -> str:
-    with db() as conn:
-        row = conn.execute(
-            "SELECT value FROM settings WHERE key = ?",
-            (key,),
-        ).fetchone()
-
-    if not row:
-        return default
-
-    value = row["value"]
-
-    if key.endswith("_API_KEY"):
-        try:
-            return get_fernet().decrypt(value.encode()).decode()
-        except (InvalidToken, ValueError):
-            return ""
-
-    return value
+    value = _load_settings().get(key)
+    return default if value is None else value
 
 
 def setting_set(key: str, value: str) -> None:
+    global _settings_cache
+
     if key.endswith("_API_KEY") and value:
         value = get_fernet().encrypt(value.encode()).decode()
 
@@ -291,6 +460,9 @@ def setting_set(key: str, value: str) -> None:
             """,
             (key, value),
         )
+
+    with _settings_lock:
+        _settings_cache = None
 
 
 def effective_setting(
@@ -334,9 +506,43 @@ def write_audit(
 # APLICAÇÃO FASTAPI
 # ============================================================
 
+http_client: httpx.AsyncClient | None = None
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global http_client
+
+    init_db()
+    get_fernet()
+
+    # Cliente HTTP compartilhado: reaproveita conexões TLS com Groq/Gemini.
+    http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(180, connect=15),
+        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+    )
+
+    try:
+        yield
+    finally:
+        await http_client.aclose()
+        http_client = None
+
+
+def get_http_client() -> httpx.AsyncClient:
+    if http_client is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Serviço ainda inicializando.",
+        )
+
+    return http_client
+
+
 app = FastAPI(
     title="JDREL HUB — Suporte IA",
-    version="0.1.0",
+    version="0.2.0",
+    lifespan=lifespan,
 )
 
 app.mount(
@@ -344,11 +550,6 @@ app.mount(
     StaticFiles(directory=BASE_DIR / "static"),
     name="static",
 )
-
-@app.on_event("startup")
-def startup() -> None:
-    init_db()
-    get_fernet()
 
 # ============================================================
 # CABEÇALHOS DE SEGURANÇA
@@ -371,6 +572,14 @@ async def security_headers(request: Request, call_next):
         response.headers["Strict-Transport-Security"] = (
             "max-age=31536000; includeSubDomains"
         )
+
+    # Arquivos estáticos são servidos com ?v=<versão>; o HTML e a API, sem cache.
+    path = request.url.path
+
+    if path.startswith("/static/") and request.query_params.get("v"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path == "/" or path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
 
     return response
 
@@ -500,9 +709,33 @@ def safe_json(text_value: str, fallback: Any) -> Any:
 # ROTAS INICIAIS
 # ============================================================
 
-@app.get("/")
-async def index():
-    return FileResponse(BASE_DIR / "static" / "index.html")
+@functools.lru_cache(maxsize=1)
+def _index_html(version_key: str) -> str:
+    html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
+
+    for asset in ("styles.css", "app.js"):
+        html = html.replace(
+            f'"/static/{asset}"',
+            f'"/static/{asset}?v={version_key}"',
+        )
+
+    return html
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    static_dir = BASE_DIR / "static"
+
+    # A versão muda quando qualquer arquivo do frontend muda (cache busting).
+    version_key = format(
+        max(
+            (static_dir / name).stat().st_mtime_ns
+            for name in ("index.html", "styles.css", "app.js")
+        ),
+        "x",
+    )
+
+    return HTMLResponse(_index_html(version_key))
 
 
 @app.get("/api/health")
@@ -523,22 +756,82 @@ class LoginInput(BaseModel):
     password: str = Field(min_length=1, max_length=256)
 
 
+LOGIN_MAX_FAILURES = 8
+LOGIN_WINDOW_SECONDS = 15 * 60
+
+_login_failures: dict[str, deque[float]] = defaultdict(deque)
+_login_lock = threading.Lock()
+
+
+def _login_keys(request: Request, username: str) -> list[str]:
+    client_ip = request.client.host if request.client else "?"
+    return [f"ip:{client_ip}", f"user:{username.lower()}"]
+
+
+def _login_blocked(keys: list[str]) -> bool:
+    cutoff = time.monotonic() - LOGIN_WINDOW_SECONDS
+
+    with _login_lock:
+        for key in keys:
+            attempts = _login_failures[key]
+
+            while attempts and attempts[0] < cutoff:
+                attempts.popleft()
+
+            if len(attempts) >= LOGIN_MAX_FAILURES:
+                return True
+
+    return False
+
+
+def _login_register_failure(keys: list[str]) -> None:
+    now = time.monotonic()
+
+    with _login_lock:
+        for key in keys:
+            _login_failures[key].append(now)
+
+
+def _login_reset(keys: list[str]) -> None:
+    with _login_lock:
+        for key in keys:
+            _login_failures.pop(key, None)
+
+
+# Rota síncrona: o FastAPI a executa em thread separada, então o PBKDF2
+# (310 mil iterações) não trava o loop de eventos dos outros usuários.
 @app.post("/api/login")
-async def login(payload: LoginInput):
+def login(payload: LoginInput, request: Request):
+    username = payload.username.strip()
+    keys = _login_keys(request, username)
+
+    if _login_blocked(keys):
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "Muitas tentativas de login. "
+                "Aguarde alguns minutos e tente novamente."
+            ),
+        )
+
     with db() as conn:
         row = conn.execute(
             "SELECT * FROM users WHERE username = ?",
-            (payload.username.strip(),),
+            (username,),
         ).fetchone()
 
     if not row or not verify_password(
         payload.password,
         row["password_hash"],
     ):
+        _login_register_failure(keys)
+
         raise HTTPException(
             status_code=401,
             detail="Usuário ou senha inválidos.",
         )
+
+    _login_reset(keys)
 
     token = secrets.token_urlsafe(40)
     token_hash = hashlib.sha256(token.encode()).hexdigest()
@@ -589,7 +882,7 @@ async def login(payload: LoginInput):
 
 
 @app.post("/api/logout")
-async def logout(request: Request):
+def logout(request: Request):
     token = request.cookies.get("jdrel_session")
 
     if token:
@@ -620,7 +913,7 @@ async def logout(request: Request):
 
 
 @app.get("/api/me")
-async def me(
+def me(
     user: dict[str, str] = Depends(get_current_user),
 ):
     return {"user": user}
@@ -631,7 +924,7 @@ async def me(
 # ============================================================
 
 @app.post("/api/attendances")
-async def create_attendance(
+def create_attendance(
     user: dict[str, str] = Depends(get_current_user),
 ):
     attendance_id = str(uuid.uuid4())
@@ -667,7 +960,7 @@ async def create_attendance(
 
 
 @app.post("/api/attendances/{attendance_id}/finish")
-async def finish_attendance(
+def finish_attendance(
     attendance_id: str,
     user: dict[str, str] = Depends(get_current_user),
 ):
@@ -721,13 +1014,13 @@ async def transcribe_chunk(
     audio: UploadFile = File(...),
     user: dict[str, str] = Depends(get_current_user),
 ):
-    attendance_row(attendance_id, user)
-
     if source not in {"cliente", "tecnico"}:
         raise HTTPException(
             status_code=400,
             detail="Fonte de áudio inválida.",
         )
+
+    await run_in_threadpool(attendance_row, attendance_id, user)
 
     data = await audio.read()
 
@@ -749,17 +1042,22 @@ async def transcribe_chunk(
         audio.content_type or "audio/webm",
     )
 
-    folder = attendance_dir(attendance_id) / f"audio_{source}"
-    folder.mkdir(parents=True, exist_ok=True)
+    def _save_chunk() -> Path:
+        folder = attendance_dir(attendance_id) / f"audio_{source}"
+        folder.mkdir(parents=True, exist_ok=True)
 
-    path = folder / (
-        f"{int(chunk_index):05d}_"
-        f"{int(time.time() * 1000)}{suffix}"
-    )
+        chunk_path = folder / (
+            f"{int(chunk_index):05d}_"
+            f"{int(time.time() * 1000)}{suffix}"
+        )
 
-    path.write_bytes(data)
+        chunk_path.write_bytes(data)
+        return chunk_path
 
-    api_key = effective_setting(
+    path = await run_in_threadpool(_save_chunk)
+
+    api_key = await run_in_threadpool(
+        effective_setting,
         "GROQ_API_KEY",
         "GROQ_API_KEY",
     )
@@ -775,34 +1073,35 @@ async def transcribe_chunk(
             ),
         }
 
-    model = effective_setting(
+    model = await run_in_threadpool(
+        effective_setting,
         "GROQ_MODEL",
         "GROQ_MODEL",
-        "whisper-large-v3-turbo",
+        DEFAULT_GROQ_MODEL,
     )
 
     try:
-        async with httpx.AsyncClient(timeout=120) as client:
-            response = await client.post(
-                "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                },
-                data={
-    "model": model,
-    "language": "pt",
-    "response_format": "verbose_json",
-    "timestamp_granularities[]": "segment",
-    "temperature": "0",
-},
-                files={
-                    "file": (
-                        path.name,
-                        data,
-                        audio.content_type or "audio/webm",
-                    ),
-                },
-            )
+        response = await get_http_client().post(
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+            },
+            data={
+                "model": model,
+                "language": "pt",
+                "response_format": "verbose_json",
+                "timestamp_granularities[]": "segment",
+                "temperature": "0",
+            },
+            files={
+                "file": (
+                    path.name,
+                    data,
+                    audio.content_type or "audio/webm",
+                ),
+            },
+            timeout=120,
+        )
 
         if response.status_code >= 400:
             detail = (
@@ -810,7 +1109,8 @@ async def transcribe_chunk(
                 + response.text[:700]
             )
 
-            write_audit(
+            await run_in_threadpool(
+                write_audit,
                 user["id"],
                 "transcription_error",
                 attendance_id,
@@ -871,53 +1171,21 @@ async def transcribe_chunk(
             }
         )
 
-    with db() as conn:
-        current = conn.execute(
-            """
-            SELECT transcript_json
-            FROM attendances
-            WHERE id = ?
-            """,
-            (attendance_id,),
-        ).fetchone()
+    def _store_segments() -> None:
+        # Inserção incremental: sem ler/regravar a transcrição inteira,
+        # e sem risco de perder trechos que chegam ao mesmo tempo.
+        if segments:
+            with db() as conn:
+                insert_segments(conn, attendance_id, segments)
 
-        transcript = (
-            safe_json(current["transcript_json"], [])
-            if current
-            else []
-        )
-
-        transcript.extend(segments)
-
-        transcript.sort(
-            key=lambda x: (
-                float(x.get("start", 0)),
-                x.get("source", ""),
-            )
-        )
-
-        conn.execute(
-            """
-            UPDATE attendances
-            SET transcript_json = ?
-            WHERE id = ?
-            """,
-            (
-                json.dumps(
-                    transcript,
-                    ensure_ascii=False,
-                ),
+            write_audit(
+                user["id"],
+                "transcription_chunk",
                 attendance_id,
-            ),
-        )
+                f"{source}: {len(segments)} segmentos",
+            )
 
-    if segments:
-        write_audit(
-            user["id"],
-            "transcription_chunk",
-            attendance_id,
-            f"{source}: {len(segments)} segmentos",
-        )
+    await run_in_threadpool(_store_segments)
 
     return {
         "saved": True,
@@ -944,7 +1212,7 @@ class FramesInput(BaseModel):
 
 
 @app.post("/api/attendances/{attendance_id}/frames")
-async def save_frames(
+def save_frames(
     attendance_id: str,
     payload: FramesInput,
     user: dict[str, str] = Depends(get_current_user),
@@ -1007,54 +1275,197 @@ async def save_frames(
 
 
 # ============================================================
-# UPLOAD DE GRAVAÇÃO DE TELA
+# UPLOAD DE GRAVAÇÕES (TELA E ÁUDIO COMPLETO)
 # ============================================================
 
+# Gravação completa de cada fonte de áudio (prévia), além da tela.
+MEDIA_KINDS = {
+    "screen_recording": "video/webm",
+    "audio_cliente": "audio/webm",
+    "audio_tecnico": "audio/webm",
+}
+AUDIO_MEDIA_KINDS = ("audio_cliente", "audio_tecnico")
+
+
+def media_file(attendance_id: str, kind: str) -> Path | None:
+    """Arquivo salvo de um tipo de mídia (ignora .part e .peaks.json)."""
+    folder = STORAGE_DIR / attendance_id
+
+    if not folder.is_dir():
+        return None
+
+    for candidate in sorted(folder.glob(f"{kind}.*")):
+        if candidate.suffix not in {".part", ".json"}:
+            return candidate
+
+    return None
+
+
+def media_summary(attendance_id: str) -> dict[str, Any]:
+    """Informações das gravações salvas (áudio e tela), para a prévia no navegador."""
+    summary: dict[str, Any] = {}
+
+    screen = media_file(attendance_id, "screen_recording")
+
+    if screen:
+        meta_path = screen.with_name("screen_recording.meta.json")
+        meta = safe_json(
+            meta_path.read_text(encoding="utf-8") if meta_path.exists() else "",
+            {},
+        )
+
+        summary["screen"] = {
+            "url": f"/api/attendances/{attendance_id}/media/screen_recording",
+            "bytes": screen.stat().st_size,
+            "duration": meta.get("duration") if isinstance(meta, dict) else None,
+        }
+
+    for kind in AUDIO_MEDIA_KINDS:
+        path = media_file(attendance_id, kind)
+
+        if not path:
+            continue
+
+        peaks_path = path.with_name(f"{kind}.peaks.json")
+        meta = safe_json(
+            peaks_path.read_text(encoding="utf-8")
+            if peaks_path.exists()
+            else "",
+            {},
+        )
+
+        summary[kind.removeprefix("audio_")] = {
+            "url": f"/api/attendances/{attendance_id}/media/{kind}",
+            "bytes": path.stat().st_size,
+            "peaks": meta.get("peaks", []) if isinstance(meta, dict) else [],
+            "duration": meta.get("duration") if isinstance(meta, dict) else None,
+        }
+
+    return summary
+
+
 @app.post("/api/attendances/{attendance_id}/files/{kind}")
-async def upload_attendance_file(
+def upload_attendance_file(
     attendance_id: str,
     kind: str,
     file: UploadFile = File(...),
+    peaks: str = Form(""),
+    duration: float = Form(0),
     user: dict[str, str] = Depends(get_current_user),
 ):
-    attendance_row(attendance_id, user)
-
-    if kind not in {"screen_recording"}:
+    if kind not in MEDIA_KINDS:
         raise HTTPException(
             status_code=400,
             detail="Tipo de arquivo não permitido.",
         )
 
-    data = await file.read()
+    attendance_row(attendance_id, user)
 
-    if len(data) > MAX_VIDEO_MB * 1024 * 1024:
-        raise HTTPException(
-            status_code=413,
-            detail=f"A gravação excede {MAX_VIDEO_MB} MB.",
-        )
+    folder = attendance_dir(attendance_id)
 
-    path = attendance_dir(attendance_id) / (
-        "screen_recording"
+    # Remove versão anterior do mesmo tipo (ex.: extensão diferente).
+    previous = media_file(attendance_id, kind)
+
+    path = folder / (
+        kind
         + safe_suffix(
-            file.filename or "screen.webm",
-            file.content_type or "video/webm",
+            file.filename or "media.webm",
+            file.content_type or MEDIA_KINDS[kind],
         )
     )
 
-    path.write_bytes(data)
+    # Grava em blocos de 1 MB: o vídeo nunca fica inteiro na memória.
+    limit = MAX_VIDEO_MB * 1024 * 1024
+    tmp_path = path.with_name(path.name + ".part")
+    total = 0
+
+    try:
+        with tmp_path.open("wb") as out:
+            while chunk := file.file.read(1024 * 1024):
+                total += len(chunk)
+
+                if total > limit:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"A gravação excede {MAX_VIDEO_MB} MB.",
+                    )
+
+                out.write(chunk)
+
+        if previous and previous != path:
+            previous.unlink(missing_ok=True)
+
+        tmp_path.replace(path)
+
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    if kind == "screen_recording":
+        (folder / "screen_recording.meta.json").write_text(
+            json.dumps({"duration": round(max(0.0, duration), 2) or None}),
+            encoding="utf-8",
+        )
+
+    if kind in AUDIO_MEDIA_KINDS:
+        # Amplitudes (0..1) para desenhar a forma de onda sem decodificar o áudio.
+        parsed = safe_json(peaks, [])
+        clean_peaks = [
+            round(min(1.0, max(0.0, float(v))), 3)
+            for v in (parsed if isinstance(parsed, list) else [])[:2000]
+            if isinstance(v, (int, float))
+        ]
+
+        (folder / f"{kind}.peaks.json").write_text(
+            json.dumps(
+                {
+                    "peaks": clean_peaks,
+                    "duration": round(max(0.0, duration), 2) or None,
+                }
+            ),
+            encoding="utf-8",
+        )
 
     write_audit(
         user["id"],
-        "screen_recording_saved",
+        f"{kind}_saved",
         attendance_id,
-        f"{len(data)} bytes",
+        f"{total} bytes",
     )
 
     return {
         "saved": True,
-        "bytes": len(data),
+        "bytes": total,
         "file": path.name,
     }
+
+
+@app.get("/api/attendances/{attendance_id}/media/{kind}")
+def get_attendance_media(
+    attendance_id: str,
+    kind: str,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    if kind not in MEDIA_KINDS:
+        raise HTTPException(status_code=404, detail="Mídia não encontrada.")
+
+    attendance_row(attendance_id, user)
+
+    path = media_file(attendance_id, kind)
+
+    if not path:
+        raise HTTPException(status_code=404, detail="Mídia não encontrada.")
+
+    # FileResponse aceita requisições Range: o player consegue avançar/voltar.
+    media_type = mimetypes.guess_type(path.name)[0] or MEDIA_KINDS[kind]
+
+    if kind in AUDIO_MEDIA_KINDS:
+        media_type = media_type.replace("video/", "audio/")
+
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 # ============================================================
@@ -1107,127 +1518,73 @@ STOPWORDS = {
 }
 
 
-def knowledge_search(
-    query: str,
-    limit: int = 5,
-) -> list[dict[str, Any]]:
-    tokens = [
-        token
-        for token in re.findall(
-            r"[\wÀ-ÿ]{3,}",
-            query.lower(),
-        )
-        if token not in STOPWORDS
-    ]
+def search_tokens(query: str, max_tokens: int = 80) -> list[str]:
+    """Palavras relevantes da consulta, sem stopwords, na ordem em que aparecem."""
+    seen: dict[str, None] = {}
 
-    if not tokens:
-        return []
+    for token in re.findall(r"[\wÀ-ÿ]{3,}", query.lower()):
+        if token not in STOPWORDS and token not in seen:
+            seen[token] = None
 
-    with db() as conn:
-        docs = conn.execute(
-            """
-            SELECT id, title, body, url, source_name
-            FROM knowledge_docs
-            """
-        ).fetchall()
+            if len(seen) >= max_tokens:
+                break
 
-    ranked = []
-
-    for doc in docs:
-        haystack = (
-            f"{doc['title']} {doc['body']}"
-        ).lower()
-
-        score = sum(
-            haystack.count(token)
-            for token in set(tokens)
-        )
-
-        if score:
-            ranked.append((score, doc))
-
-    ranked.sort(
-        key=lambda pair: pair[0],
-        reverse=True,
-    )
-
-    out = []
-
-    max_score = ranked[0][0] if ranked else 1
-
-    for score, doc in ranked[:limit]:
-        body = re.sub(
-            r"\s+",
-            " ",
-            doc["body"],
-        ).strip()
-
-        out.append(
-            {
-                "id": doc["id"],
-                "title": doc["title"],
-                "description": (
-                    body[:450]
-                    + ("…" if len(body) > 450 else "")
-                ),
-                "url": doc["url"],
-                "source": doc["source_name"],
-                "relevance": round(
-                    min(0.99, score / max_score),
-                    2,
-                ),
-            }
-        )
-
-    return out
+    return list(seen)
 
 
 def knowledge_candidates(
     query: str,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
-    tokens = [
-        token
-        for token in re.findall(
-            r"[\wÀ-ÿ]{3,}",
-            query.lower(),
-        )
-        if token not in STOPWORDS
-    ]
+    """Artigos candidatos via SQLite FTS5 (ranking BM25).
+
+    Completa com os artigos mais recentes quando há menos resultados
+    que o limite, como na versão anterior.
+    """
+    tokens = search_tokens(query)
+
+    ranked: list[tuple[float, sqlite3.Row]] = []
 
     with db() as conn:
-        docs = conn.execute(
-            """
-            SELECT id, title, body, url, source_name, created_at
-            FROM knowledge_docs
-            """
-        ).fetchall()
-
-    ranked = []
-
-    for doc in docs:
-        haystack = (
-            f"{doc['title']} {doc['body']}"
-        ).lower()
-
-        score = (
-            sum(
-                haystack.count(token)
-                for token in set(tokens)
+        if tokens:
+            match_expr = " OR ".join(
+                '"' + token.replace('"', "") + '"'
+                for token in tokens
             )
-            if tokens
-            else 0
-        )
 
-        ranked.append((score, doc))
+            ranked = [
+                (-row["score"], row)
+                for row in conn.execute(
+                    """
+                    SELECT d.id, d.title, substr(d.body, 1, 4000) AS body,
+                           d.url, d.source_name, bm25(knowledge_fts) AS score
+                    FROM knowledge_fts
+                    JOIN knowledge_docs d ON d.rowid = knowledge_fts.rowid
+                    WHERE knowledge_fts MATCH ?
+                    ORDER BY score
+                    LIMIT ?
+                    """,
+                    (match_expr, limit),
+                ).fetchall()
+            ]
 
-    ranked.sort(
-        key=lambda pair: (
-            pair[0],
-            pair[1]["created_at"],
-        ),
-        reverse=True,
-    )
+        if len(ranked) < limit:
+            found = {row["id"] for _, row in ranked}
+
+            extra = conn.execute(
+                """
+                SELECT id, title, substr(body, 1, 4000) AS body,
+                       url, source_name
+                FROM knowledge_docs
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (limit + len(found),),
+            ).fetchall()
+
+            for row in extra:
+                if row["id"] not in found and len(ranked) < limit:
+                    ranked.append((0.0, row))
 
     max_score = max(
         (score for score, _ in ranked),
@@ -1246,11 +1603,11 @@ def knowledge_candidates(
             "url": doc["url"],
             "source": doc["source_name"],
             "lexical_score": round(
-                score / max_score,
+                max(0.0, score) / max_score,
                 3,
             ),
         }
-        for score, doc in ranked[:limit]
+        for score, doc in ranked
     ]
 
 
@@ -1296,11 +1653,75 @@ def transcript_as_text(
 # INTEGRAÇÃO COM GEMINI
 # ============================================================
 
+def gemini_model() -> str:
+    return effective_setting(
+        "GEMINI_MODEL",
+        "GEMINI_MODEL",
+        DEFAULT_GEMINI_MODEL,
+    )
+
+
+def _gemini_parts(
+    prompt: str,
+    image_paths: list[Path],
+) -> list[dict[str, Any]]:
+    parts: list[dict[str, Any]] = [
+        {"text": prompt}
+    ]
+
+    for path in image_paths[:12]:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+
+        if len(data) > 2 * 1024 * 1024:
+            continue
+
+        mime = (
+            "image/png"
+            if path.suffix.lower() == ".png"
+            else "image/jpeg"
+        )
+
+        time_match = re.search(
+            r"_(\d+)s$",
+            path.stem,
+        )
+
+        frame_second = (
+            time_match.group(1)
+            if time_match
+            else "desconhecido"
+        )
+
+        parts.append(
+            {
+                "text": (
+                    "Quadro da tela capturado aproximadamente "
+                    f"no segundo {frame_second} do atendimento:"
+                )
+            }
+        )
+
+        parts.append(
+            {
+                "inlineData": {
+                    "mimeType": mime,
+                    "data": base64.b64encode(data).decode(),
+                }
+            }
+        )
+
+    return parts
+
+
 async def gemini_call(
     prompt: str,
     image_paths: list[Path] | None = None,
 ) -> str:
-    api_key = effective_setting(
+    api_key = await run_in_threadpool(
+        effective_setting,
         "GEMINI_API_KEY",
         "GEMINI_API_KEY",
     )
@@ -1314,62 +1735,13 @@ async def gemini_call(
             ),
         )
 
-    model = effective_setting(
-        "GEMINI_MODEL",
-        "GEMINI_MODEL",
-        "gemini-3.8-flash",
+    model = gemini_model()
+
+    parts = await run_in_threadpool(
+        _gemini_parts,
+        prompt,
+        image_paths or [],
     )
-
-    parts: list[dict[str, Any]] = [
-        {"text": prompt}
-    ]
-
-    for path in (image_paths or [])[:12]:
-        try:
-            data = path.read_bytes()
-
-            if len(data) > 2 * 1024 * 1024:
-                continue
-
-            mime = (
-                "image/png"
-                if path.suffix.lower() == ".png"
-                else "image/jpeg"
-            )
-
-            time_match = re.search(
-                r"_(\d+)s$",
-                path.stem,
-            )
-
-            frame_second = (
-                time_match.group(1)
-                if time_match
-                else "desconhecido"
-            )
-
-            parts.append(
-                {
-                    "text": (
-                        "Quadro da tela capturado aproximadamente "
-                        f"no segundo {frame_second} do atendimento:"
-                    )
-                }
-            )
-
-            parts.append(
-                {
-                    "inlineData": {
-                        "mimeType": mime,
-                        "data": base64.b64encode(
-                            data
-                        ).decode(),
-                    }
-                }
-            )
-
-        except OSError:
-            continue
 
     url = (
         "https://generativelanguage.googleapis.com/"
@@ -1377,23 +1749,23 @@ async def gemini_call(
     )
 
     try:
-        async with httpx.AsyncClient(timeout=180) as client:
-            response = await client.post(
-                url,
-                params={"key": api_key},
-                json={
-                    "contents": [
-                        {
-                            "role": "user",
-                            "parts": parts,
-                        }
-                    ],
-                    "generationConfig": {
-                        "temperature": 0.2,
-                        "responseMimeType": "application/json",
-                    },
+        # A chave vai no cabeçalho, não na URL (URLs acabam em logs).
+        response = await get_http_client().post(
+            url,
+            headers={"x-goog-api-key": api_key},
+            json={
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": parts,
+                    }
+                ],
+                "generationConfig": {
+                    "temperature": 0.2,
+                    "responseMimeType": "application/json",
                 },
-            )
+            },
+        )
 
         if response.status_code >= 400:
             raise HTTPException(
@@ -1504,12 +1876,8 @@ async def analyze_attendance(
     payload: AnalyzeInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
-    row = attendance_row(attendance_id, user)
-
-    segments = safe_json(
-        row["transcript_json"],
-        [],
-    )
+    await run_in_threadpool(attendance_row, attendance_id, user)
+    segments = await run_in_threadpool(load_segments, attendance_id)
 
     transcript = transcript_as_text(segments)
 
@@ -1526,19 +1894,21 @@ async def analyze_attendance(
         transcript + "\n" + payload.notes
     )[:10000]
 
-    candidates = knowledge_candidates(
+    candidates = await run_in_threadpool(
+        knowledge_candidates,
         search_text,
         limit=20,
     )
 
-    folder = attendance_dir(
-        attendance_id
-    ) / "frames"
+    def _list_frames() -> list[Path]:
+        folder = attendance_dir(attendance_id) / "frames"
 
-    frames = (
-        sorted(folder.glob("frame_*.jpg"))
-        + sorted(folder.glob("frame_*.png"))
-    )
+        return (
+            sorted(folder.glob("frame_*.jpg"))
+            + sorted(folder.glob("frame_*.png"))
+        )
+
+    frames = await run_in_threadpool(_list_frames)
 
     prompt = f"""
 Você é um assistente de documentação técnica de suporte.
@@ -1640,51 +2010,50 @@ ARTIGOS CANDIDATOS DA BASE LOCAL:
 
             selected_articles.append(article)
 
-    # Não utiliza fallback lexical como se fosse confirmação da IA.
-    with db() as conn:
-        conn.execute(
-            """
-            UPDATE attendances
-            SET analysis_json = ?,
-                central_json = ?,
-                notes = ?
-            WHERE id = ?
-            """,
+    def _persist_analysis() -> None:
+        # Não utiliza fallback lexical como se fosse confirmação da IA.
+        with db() as conn:
+            conn.execute(
+                """
+                UPDATE attendances
+                SET analysis_json = ?,
+                    central_json = ?,
+                    notes = ?
+                WHERE id = ?
+                """,
+                (
+                    json.dumps(
+                        analysis,
+                        ensure_ascii=False,
+                    ),
+                    json.dumps(
+                        selected_articles,
+                        ensure_ascii=False,
+                    ),
+                    payload.notes,
+                    attendance_id,
+                ),
+            )
+
+        write_audit(
+            user["id"],
+            "ai_analysis",
+            attendance_id,
             (
-                json.dumps(
-                    analysis,
-                    ensure_ascii=False,
-                ),
-                json.dumps(
-                    selected_articles,
-                    ensure_ascii=False,
-                ),
-                payload.notes,
-                attendance_id,
+                "Gemini; quadros="
+                + str(len(frames))
+                + "; artigos="
+                + str(len(selected_articles))
             ),
         )
 
-    write_audit(
-        user["id"],
-        "ai_analysis",
-        attendance_id,
-        (
-            "Gemini; quadros="
-            + str(len(frames))
-            + "; artigos="
-            + str(len(selected_articles))
-        ),
-    )
+    await run_in_threadpool(_persist_analysis)
 
     return {
         "analysis": analysis,
         "articles": selected_articles,
         "frames_used": min(len(frames), 12),
-        "model": effective_setting(
-            "GEMINI_MODEL",
-            "GEMINI_MODEL",
-            "gemini-3.8-flash",
-        ),
+        "model": await run_in_threadpool(gemini_model),
     }
 
 
@@ -1698,12 +2067,8 @@ async def generate_sgd(
     payload: GenerateInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
-    row = attendance_row(attendance_id, user)
-
-    segments = safe_json(
-        row["transcript_json"],
-        [],
-    )
+    row = await run_in_threadpool(attendance_row, attendance_id, user)
+    segments = await run_in_threadpool(load_segments, attendance_id)
 
     analysis = safe_json(
         row["analysis_json"],
@@ -1783,51 +2148,50 @@ NOTAS DO TÉCNICO:
         or raw
     ).strip()
 
-    with db() as conn:
-        conn.execute(
-            """
-            UPDATE attendances
-            SET sgd_text = ?
-            WHERE id = ?
-            """,
-            (
-                register,
-                attendance_id,
-            ),
-        )
-
-        conn.execute(
-            """
-            INSERT INTO sgd_versions(
-                id, attendance_id, user_id,
-                content, label, created_at
+    def _persist_register() -> None:
+        with db() as conn:
+            conn.execute(
+                """
+                UPDATE attendances
+                SET sgd_text = ?
+                WHERE id = ?
+                """,
+                (
+                    register,
+                    attendance_id,
+                ),
             )
-            VALUES(?,?,?,?,?,?)
-            """,
-            (
-                str(uuid.uuid4()),
-                attendance_id,
-                user["id"],
-                register,
-                f"Geração ({payload.mode})",
-                utc_now(),
-            ),
+
+            conn.execute(
+                """
+                INSERT INTO sgd_versions(
+                    id, attendance_id, user_id,
+                    content, label, created_at
+                )
+                VALUES(?,?,?,?,?,?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    attendance_id,
+                    user["id"],
+                    register,
+                    f"Geração ({payload.mode})",
+                    utc_now(),
+                ),
+            )
+
+        write_audit(
+            user["id"],
+            "sgd_generated",
+            attendance_id,
+            f"mode={payload.mode}",
         )
 
-    write_audit(
-        user["id"],
-        "sgd_generated",
-        attendance_id,
-        f"mode={payload.mode}",
-    )
+    await run_in_threadpool(_persist_register)
 
     return {
         "registro": register,
-        "model": effective_setting(
-            "GEMINI_MODEL",
-            "GEMINI_MODEL",
-            "gemini-3.8-flash",
-        ),
+        "model": await run_in_threadpool(gemini_model),
     }
 
 
@@ -1841,7 +2205,8 @@ async def validate_sgd(
     payload: ValidateInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
-    row = attendance_row(attendance_id, user)
+    row = await run_in_threadpool(attendance_row, attendance_id, user)
+    segments = await run_in_threadpool(load_segments, attendance_id)
 
     articles = safe_json(
         row["central_json"],
@@ -1870,14 +2235,15 @@ ARTIGOS LOCAIS IMPORTADOS:
 {json.dumps(articles, ensure_ascii=False)}
 
 TRANSCRIÇÃO:
-{transcript_as_text(safe_json(row['transcript_json'], []))}
+{transcript_as_text(segments)}
 """
 
     raw = await gemini_call(prompt)
 
     validation = extract_json(raw)
 
-    write_audit(
+    await run_in_threadpool(
+        write_audit,
         user["id"],
         "sgd_validated",
         attendance_id,
@@ -1893,7 +2259,7 @@ TRANSCRIÇÃO:
 # ============================================================
 
 @app.get("/api/attendances")
-async def list_attendances(
+def list_attendances(
     user: dict[str, str] = Depends(get_current_user),
 ):
     with db() as conn:
@@ -1906,7 +2272,6 @@ async def list_attendances(
                     a.ended_at,
                     a.duration_seconds,
                     a.status,
-                    a.sgd_text,
                     u.username
                 FROM attendances a
                 JOIN users u ON a.user_id = u.id
@@ -1923,8 +2288,7 @@ async def list_attendances(
                     started_at,
                     ended_at,
                     duration_seconds,
-                    status,
-                    sgd_text
+                    status
                 FROM attendances
                 WHERE user_id = ?
                 ORDER BY created_at DESC
@@ -1942,7 +2306,7 @@ async def list_attendances(
 
 
 @app.get("/api/attendances/{attendance_id}")
-async def get_attendance(
+def get_attendance(
     attendance_id: str,
     user: dict[str, str] = Depends(get_current_user),
 ):
@@ -1957,10 +2321,8 @@ async def get_attendance(
         "ended_at": row["ended_at"],
         "duration_seconds": row["duration_seconds"],
         "status": row["status"],
-        "transcript": safe_json(
-            row["transcript_json"],
-            [],
-        ),
+        "transcript": load_segments(attendance_id),
+        "media": media_summary(attendance_id),
         "analysis": safe_json(
             row["analysis_json"],
             {},
@@ -1979,7 +2341,7 @@ async def get_attendance(
 # ============================================================
 
 @app.get("/api/attendances/{attendance_id}/versions")
-async def get_sgd_versions(
+def get_sgd_versions(
     attendance_id: str,
     user: dict[str, str] = Depends(get_current_user),
 ):
@@ -2013,7 +2375,7 @@ async def get_sgd_versions(
 # ============================================================
 
 @app.get("/api/admin/settings")
-async def get_settings(
+def get_settings(
     user: dict[str, str] = Depends(require_admin),
 ):
     return {
@@ -2032,17 +2394,17 @@ async def get_settings(
         "groq_model": effective_setting(
             "GROQ_MODEL",
             "GROQ_MODEL",
-            "whisper-large-v3-turbo",
+            DEFAULT_GROQ_MODEL,
         ),
         "gemini_model": effective_setting(
             "GEMINI_MODEL",
             "GEMINI_MODEL",
-            "gemini-3.8-flash",
+            DEFAULT_GEMINI_MODEL,
         ),
         "central_url": effective_setting(
             "CENTRAL_URL",
             "CENTRAL_URL",
-            "https://suporte.dominioatendimento.com/central/faces/central-solucoes.html",
+            DEFAULT_CENTRAL_URL,
         ),
         "knowledge_count": knowledge_count(),
         "keys_source": (
@@ -2077,12 +2439,12 @@ class SettingsInput(BaseModel):
     )
 
     groq_model: str = Field(
-        default="whisper-large-v3-turbo",
+        default=DEFAULT_GROQ_MODEL,
         max_length=100,
     )
 
     gemini_model: str = Field(
-        default="gemini-3.8-flash",
+        default=DEFAULT_GEMINI_MODEL,
         max_length=100,
     )
 
@@ -2093,7 +2455,7 @@ class SettingsInput(BaseModel):
 
 
 @app.post("/api/admin/settings")
-async def save_settings(
+def save_settings(
     payload: SettingsInput,
     user: dict[str, str] = Depends(require_admin),
 ):
@@ -2121,13 +2483,13 @@ async def save_settings(
     setting_set(
         "GROQ_MODEL",
         payload.groq_model.strip()
-        or "whisper-large-v3-turbo",
+        or DEFAULT_GROQ_MODEL,
     )
 
     setting_set(
         "GEMINI_MODEL",
         payload.gemini_model.strip()
-        or "gemini-3.8-flash",
+        or DEFAULT_GEMINI_MODEL,
     )
 
     if payload.central_url.strip():
@@ -2141,7 +2503,7 @@ async def save_settings(
         "admin_settings_updated",
     )
 
-    return await get_settings(user)
+    return get_settings(user)
 
 
 # ============================================================
@@ -2149,7 +2511,7 @@ async def save_settings(
 # ============================================================
 
 @app.post("/api/admin/knowledge/import")
-async def import_knowledge(
+def import_knowledge(
     file: UploadFile = File(...),
     admin: dict[str, str] = Depends(require_admin),
 ):
@@ -2167,7 +2529,8 @@ async def import_knowledge(
             ),
         )
 
-    data = await file.read()
+    # Lê no máximo 5 MB + 1 byte, sem carregar arquivos maiores inteiros.
+    data = file.file.read(5 * 1024 * 1024 + 1)
 
     if len(data) > 5 * 1024 * 1024:
         raise HTTPException(
@@ -2324,7 +2687,7 @@ async def import_knowledge(
 # ============================================================
 
 @app.get("/api/admin/users")
-async def list_users(
+def list_users(
     admin: dict[str, str] = Depends(require_admin),
 ):
     with db() as conn:
@@ -2362,7 +2725,7 @@ class UserInput(BaseModel):
 
 
 @app.post("/api/admin/users/create")
-async def create_user_json(
+def create_user_json(
     payload: UserInput,
     admin: dict[str, str] = Depends(require_admin),
 ):
@@ -2416,7 +2779,7 @@ async def create_user_json(
 # ============================================================
 
 @app.get("/api/knowledge")
-async def list_public_knowledge(
+def list_public_knowledge(
     user: dict[str, str] = Depends(get_current_user),
 ):
     with db() as conn:
@@ -2438,7 +2801,7 @@ async def list_public_knowledge(
 
 
 @app.get("/api/admin/knowledge")
-async def list_knowledge(
+def list_knowledge(
     admin: dict[str, str] = Depends(require_admin),
 ):
     with db() as conn:
@@ -2460,7 +2823,7 @@ async def list_knowledge(
 
 
 @app.delete("/api/admin/knowledge/{doc_id}")
-async def delete_knowledge(
+def delete_knowledge(
     doc_id: str,
     admin: dict[str, str] = Depends(require_admin),
 ):
@@ -2496,7 +2859,7 @@ class SgdSaveInput(BaseModel):
 
 
 @app.put("/api/attendances/{attendance_id}/sgd")
-async def save_sgd(
+def save_sgd(
     attendance_id: str,
     payload: SgdSaveInput,
     user: dict[str, str] = Depends(get_current_user),
@@ -2566,7 +2929,7 @@ async def save_sgd(
 # ============================================================
 
 @app.get("/api/status")
-async def integration_status(
+def integration_status(
     user: dict[str, str] = Depends(get_current_user),
 ):
     return {
@@ -2583,6 +2946,7 @@ async def integration_status(
             )
         ),
         "knowledge_count": knowledge_count(),
+        "max_video_mb": MAX_VIDEO_MB,
     }
 
 
