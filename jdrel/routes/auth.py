@@ -16,8 +16,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from jdrel.config import ALLOWED_EMAIL_DOMAIN, APP_ENV, SESSION_HOURS, log, utc_now
-from jdrel.database import db, write_audit
-from jdrel.deps import client_ip, get_current_user
+from jdrel.database import db, purge_stale_registrations, write_audit
+from jdrel.deps import client_ip, client_ip_diagnostic, get_current_user
 from jdrel.schemas import (
     ConfirmEmailInput,
     ForgotPasswordInput,
@@ -45,6 +45,7 @@ from jdrel.services.accounts import (
 )
 from jdrel.services.mailer import (
     MailError,
+    account_exists_email,
     email_confirmation_email,
     mail_configured,
     password_reset_email,
@@ -88,8 +89,10 @@ def _login_keys(request: Request, username: str) -> list[tuple[str, int]]:
     ]
 
 
-def _login_blocked(keys: list[tuple[str, int]]) -> bool:
+def _login_blocked(keys: list[tuple[str, int]]) -> list[str]:
+    """Chaves que já passaram do limite (lista vazia: pode tentar)."""
     cutoff = time.monotonic() - LOGIN_WINDOW_SECONDS
+    blocked: list[str] = []
 
     with _login_lock:
         for key, limit in keys:
@@ -106,9 +109,48 @@ def _login_blocked(keys: list[tuple[str, int]]) -> bool:
             if not attempts:
                 _login_failures.pop(key, None)
             elif len(attempts) >= limit:
-                return True
+                blocked.append(key)
 
-    return False
+    return blocked
+
+
+KNOWN_IP_DAYS = 30
+
+
+def _ip_hash(ip: str) -> str:
+    # Só o hash: o IP em si (dado pessoal) não fica no banco.
+    return hashlib.sha256(f"jdrel-login-ip:{ip}".encode()).hexdigest()
+
+
+def _known_ip(user_id: str, ip: str) -> bool:
+    """A conta já entrou com sucesso a partir deste IP nos últimos 30 dias?"""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=KNOWN_IP_DAYS)).isoformat()
+    with db() as conn:
+        return bool(
+            conn.execute(
+                "SELECT 1 FROM login_known_ips WHERE user_id = ? AND ip_hash = ? AND last_success_at >= ?",
+                (user_id, _ip_hash(ip), cutoff),
+            ).fetchone()
+        )
+
+
+def _remember_ip(user_id: str, ip: str) -> None:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=KNOWN_IP_DAYS)).isoformat()
+    with db() as conn:
+        conn.execute(
+            """
+            INSERT INTO login_known_ips(user_id, ip_hash, last_success_at) VALUES (?, ?, ?)
+            ON CONFLICT(user_id, ip_hash) DO UPDATE SET last_success_at = excluded.last_success_at
+            """,
+            (user_id, _ip_hash(ip), utc_now()),
+        )
+        conn.execute("DELETE FROM login_known_ips WHERE user_id = ? AND last_success_at < ?", (user_id, cutoff))
+
+
+LOGIN_BLOCKED_DETAIL = (
+    "Muitas tentativas de login. Aguarde alguns minutos e tente novamente "
+    "(ou use Entrar com o Google ou Esqueci a senha)."
+)
 
 
 def _login_register_failure(keys: list[tuple[str, int]]) -> None:
@@ -208,16 +250,21 @@ def login(payload: LoginInput, request: Request):
     if by_email:
         identifier = normalize_email(identifier)
 
+    ip = client_ip(request)
+    # DIAGNÓSTICO TEMPORÁRIO (auditoria, M3): remover depois de confirmar o IP real.
+    log.info("DIAGNOSTICO-IP login: %s", client_ip_diagnostic(request))
     keys = _login_keys(request, identifier)
+    blocked = _login_blocked(keys)
+    user_key = keys[-1][0]
 
-    if _login_blocked(keys):
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                "Muitas tentativas de login. "
-                "Aguarde alguns minutos e tente novamente."
-            ),
-        )
+    if any(key != user_key for key in blocked):
+        raise HTTPException(status_code=429, detail=LOGIN_BLOCKED_DETAIL)
+
+    # Conta travada por erros vindos de vários IPs (ataque distribuído ou
+    # alguém tentando travar o dono): só a senha certa, e vinda de um IP de
+    # onde a conta já entrou antes, passa. Qualquer outro caso recebe o mesmo
+    # 429, então o atacante não descobre se acertou a senha.
+    user_locked = user_key in blocked
 
     with db() as conn:
         row = conn.execute(
@@ -231,6 +278,10 @@ def login(payload: LoginInput, request: Request):
         payload.password,
         row["password_hash"] if row else _DUMMY_HASH,
     )
+
+    if user_locked and not (row and row["active"] and password_ok and _known_ip(row["id"], ip)):
+        _login_register_failure(keys)
+        raise HTTPException(status_code=429, detail=LOGIN_BLOCKED_DETAIL)
 
     if not row or not row["active"] or not password_ok:
         _login_register_failure(keys)
@@ -281,6 +332,7 @@ def login(payload: LoginInput, request: Request):
                 (hash_password(payload.password), row["id"]),
             )
 
+    _remember_ip(row["id"], ip)
     response = _open_session(row)
     write_audit(row["id"], "login")
 
@@ -347,24 +399,32 @@ def register(payload: RegisterInput, request: Request):
         )
 
     token = secrets.token_urlsafe(32)
+    # Calculado sempre (mesmo se a conta já existir): o tempo de resposta
+    # não revela se o e-mail tem cadastro.
+    password_hash = hash_password(payload.password)
+    created = False
+    existing_owner = None
 
     try:
         with db() as conn:
+            purge_stale_registrations(conn)
             existing = conn.execute(
-                "SELECT id, active, email_verified FROM users WHERE email = ? COLLATE NOCASE",
+                "SELECT id, full_name, active, email_verified FROM users WHERE email = ? COLLATE NOCASE",
                 (email,),
             ).fetchone()
 
             if existing and (existing["email_verified"] or not existing["active"]):
-                raise HTTPException(status_code=409, detail=REGISTER_DUPLICATE)
-
-            if existing:
+                # Conta já existe: a resposta é a mesma de um cadastro novo
+                # (não revela quem tem conta); o dono recebe um aviso.
+                existing_owner = existing
+                user_id = existing["id"]
+            elif existing:
                 # Cadastro ainda não confirmado: quem confirmar pelo e-mail
                 # fica com a conta (nome e senha do cadastro mais recente).
                 user_id = existing["id"]
                 conn.execute(
                     "UPDATE users SET full_name = ?, password_hash = ? WHERE id = ?",
-                    (full_name, hash_password(payload.password), user_id),
+                    (full_name, password_hash, user_id),
                 )
                 conn.execute(
                     "UPDATE email_verifications SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
@@ -372,6 +432,7 @@ def register(payload: RegisterInput, request: Request):
                 )
             else:
                 user_id = str(uuid.uuid4())
+                created = True
                 conn.execute(
                     """
                     INSERT INTO users(
@@ -380,44 +441,56 @@ def register(payload: RegisterInput, request: Request):
                     )
                     VALUES(?,?,?,?,?,'tecnico','tecnico',?,0)
                     """,
-                    (user_id, email, email, full_name, hash_password(payload.password), utc_now()),
+                    (user_id, email, email, full_name, password_hash, utc_now()),
                 )
 
-            conn.execute(
-                """
-                INSERT INTO email_verifications(id, user_id, token_hash, expires_at, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    str(uuid.uuid4()),
-                    user_id,
-                    hashlib.sha256(token.encode()).hexdigest(),
-                    (datetime.now(timezone.utc) + timedelta(hours=CONFIRM_HOURS)).isoformat(),
-                    utc_now(),
-                ),
-            )
+            if not existing_owner:
+                conn.execute(
+                    """
+                    INSERT INTO email_verifications(id, user_id, token_hash, expires_at, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        user_id,
+                        hashlib.sha256(token.encode()).hexdigest(),
+                        (datetime.now(timezone.utc) + timedelta(hours=CONFIRM_HOURS)).isoformat(),
+                        utc_now(),
+                    ),
+                )
     except sqlite3.IntegrityError:
         raise HTTPException(status_code=409, detail=REGISTER_DUPLICATE)
 
-    link = f"{link_base}/?confirm={token}"
-    subject, text, html_body = email_confirmation_email(full_name, link, CONFIRM_HOURS)
+    if existing_owner and existing_owner["active"]:
+        subject, text, html_body = account_exists_email(existing_owner["full_name"] or "", link_base)
+    elif existing_owner:
+        subject = None  # conta desativada: não envia nada, mas responde igual
+    else:
+        link = f"{link_base}/?confirm={token}"
+        subject, text, html_body = email_confirmation_email(full_name, link, CONFIRM_HOURS)
 
     try:
-        send_mail(email, subject, text, html_body)
+        if subject:
+            send_mail(email, subject, text, html_body)
     except MailError as exc:
         log.warning("Cadastro: falha ao enviar a confirmação: %s", exc)
+        if created:
+            # Sem o e-mail, o cadastro não tem como ser confirmado: desfaz
+            # (não deixa conta pendente acumulando no banco).
+            with db() as conn:
+                conn.execute("DELETE FROM users WHERE id = ? AND email_verified = 0", (user_id,))
         raise HTTPException(
             status_code=502,
             detail="Não foi possível enviar o e-mail de confirmação agora. Tente de novo em alguns minutos.",
         )
 
-    write_audit(user_id, "user_registered", detail=email)
+    write_audit(user_id, "user_register_existing" if existing_owner else "user_registered", detail=email)
 
     return {
         "ok": True,
         "pending": True,
         "message": (
-            f"Enviamos um link de confirmação para {email}. Abra-o em até "
+            f"Enviamos um e-mail para {email}. Se for um cadastro novo, abra o link em até "
             f"{CONFIRM_HOURS} horas para ativar a conta (confira também o spam)."
         ),
     }

@@ -65,9 +65,11 @@ def _reset_login_limit():
     from jdrel import deps
 
     auth_routes._login_failures.clear()
+    auth_routes._register_attempts.clear()
     deps._ai_calls.clear()
     yield
     auth_routes._login_failures.clear()
+    auth_routes._register_attempts.clear()
     deps._ai_calls.clear()
 
 

@@ -65,7 +65,11 @@ def test_cadastro_com_email_corporativo(mailbox):
     # Entra de novo pelo e-mail (maiúsculas não importam); o link não vale de novo.
     assert new_client(email.upper()).get("/api/me").status_code == 200
     assert TestClient(app).post("/api/register/confirm", json={"token": token}).status_code == 400
-    assert _register(email, name="Outra").status_code == 409
+    # Cadastrar de novo um e-mail que já tem conta: mesma resposta (não revela
+    # quem tem conta), e o dono recebe um aviso em vez de um link.
+    again = _register(email, name="Outra")
+    assert again.status_code == 200 and again.json() == response.json()
+    assert "já tem cadastro" in mailbox[-1]["text"] and "confirm=" not in mailbox[-1]["text"]
 
 
 def test_cadastro_sem_envio_de_email_configurado(admin):
