@@ -19,8 +19,8 @@ const AUTH_ERRORS = {
 // de senha não fica no histórico do navegador).
 const loginUrl = (() => {
   const params = new URLSearchParams(window.location.search);
-  const data = { resetToken: params.get('reset') || '', confirmToken: params.get('confirm') || '', authError: params.get('auth_error') || '' };
-  if (data.resetToken || data.confirmToken || data.authError) window.history.replaceState(null, '', window.location.pathname);
+  const data = { resetToken: params.get('reset') || '', confirmToken: params.get('confirm') || '', authError: params.get('auth_error') || '', gmailResult: params.get('gmail') || '' };
+  if (data.resetToken || data.confirmToken || data.authError || data.gmailResult) window.history.replaceState(null, '', window.location.pathname);
   return data;
 })();
 

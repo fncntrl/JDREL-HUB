@@ -28,11 +28,13 @@ from jdrel.schemas import (
 )
 from jdrel.security import hash_password, password_needs_rehash, verify_password
 from jdrel.services.accounts import (
+    GMAIL_SEND_SCOPE,
     GOOGLE_CALLBACK_PATH,
     AuthFlowError,
     corporate_email_or_400,
     email_link_base,
     exchange_google_code,
+    exchange_google_code_full,
     find_or_create_google_user,
     google_authorize_url,
     google_enabled,
@@ -46,6 +48,7 @@ from jdrel.services.mailer import (
     email_confirmation_email,
     mail_configured,
     password_reset_email,
+    save_gmail_connection,
     send_mail,
 )
 from jdrel.services.presence import _presence, _presence_lock, _presence_saved, presence_clear, presence_online
@@ -461,6 +464,9 @@ def confirm_email(payload: ConfirmEmailInput):
 
 OAUTH_COOKIE = "jdrel_oauth"
 
+# Cookie próprio do "Conectar Gmail" (mesmo endereço de volta do login).
+GMAIL_COOKIE = "jdrel_oauth_gmail"
+
 OAUTH_COOKIE_SECONDS = 600
 
 
@@ -495,6 +501,81 @@ def google_start(request: Request):
     return response
 
 
+def _gmail_redirect(result: str) -> RedirectResponse:
+    """Volta ao site depois do "Conectar Gmail"; o painel mostra o resultado."""
+    response = RedirectResponse(f"/?gmail={result}", status_code=303)
+    response.delete_cookie(GMAIL_COOKIE, path="/api/auth/google")
+    return response
+
+
+@router.get("/api/auth/google/gmail/start")
+def gmail_start(request: Request):
+    """Painel › Integrações › Conectar Gmail: o administrador autoriza o
+    site a enviar e-mails pela conta Google dele (o Railway bloqueia SMTP)."""
+    try:
+        user = get_current_user(request)
+    except HTTPException:
+        return _gmail_redirect("expired")
+
+    if user["role"] != "admin":
+        return _gmail_redirect("forbidden")
+
+    if not google_enabled():
+        return _gmail_redirect("google_off")
+
+    state = secrets.token_urlsafe(24)
+    nonce = secrets.token_urlsafe(24)
+    redirect_uri = public_base_url(request) + GOOGLE_CALLBACK_PATH
+
+    response = RedirectResponse(google_authorize_url(redirect_uri, state, nonce, gmail=True), status_code=303)
+    response.set_cookie(
+        GMAIL_COOKIE,
+        f"{state}.{nonce}",
+        httponly=True,
+        secure=(APP_ENV == "production"),
+        samesite="lax",
+        max_age=OAUTH_COOKIE_SECONDS,
+        path="/api/auth/google",
+    )
+    return response
+
+
+async def _gmail_callback(request: Request, code: str, error: str, nonce: str) -> RedirectResponse:
+    if error:
+        return _gmail_redirect("cancelled")
+
+    # Quem volta precisa continuar logado como administrador.
+    try:
+        user = await run_in_threadpool(get_current_user, request)
+    except HTTPException:
+        return _gmail_redirect("expired")
+
+    if user["role"] != "admin":
+        return _gmail_redirect("forbidden")
+
+    if not code or len(code) > 2048:
+        return _gmail_redirect("invalid")
+
+    try:
+        data = await exchange_google_code_full(code, public_base_url(request) + GOOGLE_CALLBACK_PATH)
+        account = await verify_google_credential(str(data["id_token"]), nonce)
+    except AuthFlowError as exc:
+        return _gmail_redirect("domain" if exc.code == "google_domain" else "invalid")
+
+    # A pessoa pode desmarcar a permissão de envio na tela do Google.
+    if GMAIL_SEND_SCOPE not in str(data.get("scope", "")).split():
+        return _gmail_redirect("scope")
+
+    refresh_token = data.get("refresh_token")
+
+    if not refresh_token:
+        return _gmail_redirect("invalid")
+
+    await run_in_threadpool(save_gmail_connection, account["email"], str(refresh_token))
+    await run_in_threadpool(write_audit, user["id"], "gmail_connected", None, account["email"])
+    return _gmail_redirect("connected")
+
+
 @router.get("/api/auth/google/callback")
 async def google_callback(
     request: Request,
@@ -502,7 +583,13 @@ async def google_callback(
     state: str = "",
     error: str = "",
 ):
-    """Volta do Google: confere, entra (ou cria a conta) e abre o site."""
+    """Volta do Google: confere, entra (ou cria a conta) e abre o site.
+    Também recebe a volta do "Conectar Gmail" (cookie e state próprios)."""
+    gmail_state, _, gmail_nonce = (request.cookies.get(GMAIL_COOKIE) or "").partition(".")
+
+    if gmail_state and state and secrets.compare_digest(gmail_state, state):
+        return await _gmail_callback(request, code, error, gmail_nonce)
+
     if error:
         return _login_redirect("google_cancelled")
 
