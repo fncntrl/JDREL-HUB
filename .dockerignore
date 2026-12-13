@@ -5,3 +5,6 @@ __pycache__
 data
 storage
 .git
+tests
+requirements-dev.txt
+.pytest_cache

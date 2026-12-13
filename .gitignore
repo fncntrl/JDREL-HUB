@@ -30,3 +30,5 @@ env/
 # Sistema operacional
 .DS_Store
 Thumbs.db
+# Testes
+.pytest_cache/

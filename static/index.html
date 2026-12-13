@@ -10,7 +10,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/audio-player.css" />
+  <link rel="stylesheet" href="/static/css/screen-recording.css" />
+  <link rel="stylesheet" href="/static/css/admin.css" />
+  <link rel="stylesheet" href="/static/css/history.css" />
+  <link rel="stylesheet" href="/static/css/sgd.css" />
+  <link rel="stylesheet" href="/static/css/knowledge.css" />
+  <link rel="stylesheet" href="/static/css/login.css" />
 </head>
 <body>
   <div id="loginView" class="login-shell hidden">
@@ -18,20 +25,69 @@
       <div class="login-orbit orbit-one"></div><div class="login-orbit orbit-two"></div>
       <div class="login-brand"><img class="brand-logo" src="/static/img/jdrel-logo.png" alt="JDREL" width="32" height="32" /><div><b>JDREL HUB</b><small>Suporte & Base IA</small></div></div>
       <div class="login-message"><span class="eyebrow">ASSISTENTE DE SUPORTE TÉCNICO</span><h1>Atendimentos mais inteligentes.<br><em>Registros mais completos.</em></h1><p>Capture, compreenda e documente atendimentos em um único lugar.</p><p class="login-slogan">#Juntos desenvolvemos o amanhã</p></div>
-      <div class="login-foot">Plataforma interna JDREL · Ambiente seguro</div>
+      <div class="login-foot">Plataforma interna JDREL · Ambiente seguro · <a href="/privacidade">Política de Privacidade</a></div>
     </div>
     <div class="login-form-side">
-      <form id="loginForm" class="login-card">
+      <div class="login-card">
         <div class="mobile-brand"><img class="brand-logo" src="/static/img/jdrel-logo.png" alt="JDREL" width="32" height="32" /><b>JDREL HUB</b></div>
-        <span class="eyebrow">BEM-VINDO DE VOLTA</span>
-        <h2>Acessar plataforma</h2>
-        <p class="muted">Entre com seu usuário e senha corporativos.</p>
-        <label>Usuário<input id="loginUser" name="username" autocomplete="username" placeholder="Seu usuário" required /></label>
-        <label>Senha<input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Sua senha" required /></label>
-        <div id="loginError" class="form-error hidden"></div>
-        <button class="btn btn-primary btn-block" type="submit">Entrar na plataforma <span>→</span></button>
+        <div class="login-tabs" role="tablist">
+          <button type="button" class="login-tab active" data-login-tab="login" role="tab" aria-selected="true">Entrar</button>
+          <button type="button" class="login-tab" data-login-tab="register" role="tab" aria-selected="false">Criar conta</button>
+        </div>
+
+        <form id="loginForm" class="login-pane" data-login-pane="login">
+          <span class="eyebrow">BEM-VINDO DE VOLTA</span>
+          <h2>Acessar plataforma</h2>
+          <p class="muted">Entre com o seu e-mail corporativo <b class="email-domain">@jdrel.com.br</b>.</p>
+          <label>E-mail corporativo<input id="loginUser" name="username" autocomplete="username" placeholder="nome@jdrel.com.br" required /></label>
+          <label>Senha<input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Sua senha" required /></label>
+          <button type="button" class="login-link forgot-link" id="forgotLink">Esqueci a senha</button>
+          <div id="loginError" class="form-error hidden"></div>
+          <button class="btn btn-primary btn-block" type="submit">Entrar na plataforma <span>→</span></button>
+          <div class="login-divider"><span>ou</span></div>
+          <a class="btn btn-google btn-block" href="/api/auth/google/start"><svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg><span>Entrar com o Google</span></a>
+          <small class="login-hint">Administradores também podem entrar com o nome de usuário.</small>
+        </form>
+
+        <form id="registerForm" class="login-pane hidden" data-login-pane="register">
+          <span class="eyebrow">PRIMEIRO ACESSO</span>
+          <h2>Criar conta</h2>
+          <p class="muted">Use o seu e-mail corporativo <b class="email-domain">@jdrel.com.br</b>. A conta já entra com o perfil Técnico.</p>
+          <a class="btn btn-google btn-block" href="/api/auth/google/start"><svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg><span>Criar conta com o Google</span></a>
+          <div class="login-divider"><span>ou preencha</span></div>
+          <label>Nome completo<input id="registerName" autocomplete="name" maxlength="120" placeholder="Seu nome e sobrenome" required /></label>
+          <label>E-mail corporativo<input id="registerEmail" type="email" autocomplete="email" maxlength="254" placeholder="nome@jdrel.com.br" required /></label>
+          <label>Senha<input id="registerPassword" type="password" autocomplete="new-password" minlength="10" placeholder="Mín. 10 caracteres" required /></label>
+          <label>Confirmar senha<input id="registerPassword2" type="password" autocomplete="new-password" minlength="10" placeholder="Repita a senha" required /></label>
+          <div id="registerError" class="form-error hidden"></div>
+          <button class="btn btn-primary btn-block" type="submit">Criar conta e entrar <span>→</span></button>
+        </form>
+
+        <form id="forgotForm" class="login-pane hidden" data-login-pane="forgot">
+          <span class="eyebrow">RECUPERAR ACESSO</span>
+          <h2>Esqueci a senha</h2>
+          <p class="muted">Informe o seu e-mail corporativo. Vamos enviar um link para você criar uma nova senha (vale por 30 minutos).</p>
+          <label>E-mail corporativo<input id="forgotEmail" type="email" autocomplete="email" maxlength="254" placeholder="nome@jdrel.com.br" required /></label>
+          <div id="forgotError" class="form-error hidden"></div>
+          <div id="forgotDone" class="form-success hidden"></div>
+          <button class="btn btn-primary btn-block" type="submit">Enviar link <span>→</span></button>
+          <button type="button" class="login-link back-link" data-login-back>← Voltar para o login</button>
+        </form>
+
+        <form id="resetForm" class="login-pane hidden" data-login-pane="reset">
+          <span class="eyebrow">RECUPERAR ACESSO</span>
+          <h2>Criar nova senha</h2>
+          <p class="muted">Escolha uma senha nova com pelo menos 10 caracteres. As sessões abertas em outros lugares serão encerradas.</p>
+          <label>Nova senha<input id="resetPassword" type="password" autocomplete="new-password" minlength="10" placeholder="Mín. 10 caracteres" required /></label>
+          <label>Confirmar nova senha<input id="resetPassword2" type="password" autocomplete="new-password" minlength="10" placeholder="Repita a senha" required /></label>
+          <div id="resetError" class="form-error hidden"></div>
+          <button class="btn btn-primary btn-block" type="submit">Salvar e entrar <span>→</span></button>
+          <button type="button" class="login-link back-link" data-login-back>← Voltar para o login</button>
+        </form>
+
         <small class="login-security"><span class="dot dot-green"></span> Conexão protegida por sessão autenticada</small>
-      </form>
+        <a class="login-privacy" href="/privacidade">Política de Privacidade</a>
+      </div>
     </div>
   </div>
 
@@ -121,10 +177,10 @@
           </section>
 
           <section class="panel ai-panel">
-            <div class="panel-heading"><div><span class="section-kicker">02 · INTELIGÊNCIA ARTIFICIAL</span><h2>Análise e registro SGD</h2><p>Consolidação de contexto, evidências e procedimentos.</p></div><span id="aiState" class="state-pill state-idle"><i></i> Aguardando dados</span></div>
-            <div class="ai-step"><div class="step-number">1</div><div class="step-copy"><b>Análise contextual do atendimento</b><small>Executada automaticamente ao encerrar: o Gemini cruza a transcrição com a tela e busca o artigo correspondente na Central de Soluções.</small></div><button id="analyzeBtn" class="btn btn-secondary" disabled>Reanalisar</button></div>
-            <div id="analysisResult" class="analysis-result"><div class="empty-state compact"><span>✧</span><b>A análise será exibida aqui</b><small>Finalize ou inicie a captura e reúna evidências para analisar.</small></div></div>
-            <div class="sgd-section"><div class="sgd-header"><div><span class="section-kicker">03 · DOCUMENTAÇÃO</span><h3>Registro SGD (Procedimento Realizado)</h3></div><span id="sgdState" class="state-pill state-idle"><i></i> Não gerado</span></div><button id="generateBtn" class="btn btn-primary btn-generate" disabled>✦ GERAR REGISTRO SGD</button><div id="sgdSummary" class="sgd-summary hidden"><div class="sgd-topic"><span id="sgdModule" class="module-tag">Geral</span><b id="sgdTopicTitle"></b></div><div class="sgd-fields"><div class="sgd-field-head"><label for="sgdSubject">Assunto (Módulo - Dúvida resumida)</label><button type="button" class="btn btn-quiet btn-mini" id="copySubjectBtn">Copiar Assunto</button></div><input id="sgdSubject" class="sgd-input" maxlength="200" autocomplete="off"/><div class="sgd-field-head"><label for="sgdQuestion">Interpretação da Dúvida do Cliente (p/ colar no SGD)</label><button type="button" class="btn btn-quiet btn-mini" id="copyQuestionBtn">Copiar Dúvida</button></div><textarea id="sgdQuestion" class="sgd-input" rows="3" maxlength="2000"></textarea></div></div><label for="sgdOutput" class="sgd-output-label">Registro SGD (Procedimento Realizado)</label><textarea id="sgdOutput" class="sgd-output" placeholder="O procedimento de resolução pronto para colar no SGD aparecerá aqui (sem repetir a dúvida)..."></textarea><div class="sgd-actions"><button id="copyBtn" class="btn btn-secondary" disabled>Copiar</button><button id="shortBtn" class="btn btn-quiet" disabled>Mais curto</button><button id="didacticBtn" class="btn btn-quiet" disabled>Mais didático</button><button id="validateBtn" class="btn btn-quiet" disabled>Validar Central</button><button id="versionsBtn" class="btn btn-quiet" disabled>Versões</button></div><div id="versionsPanel" class="versions-panel hidden"></div><div id="validationResult" class="validation-result hidden"></div></div>
+            <div class="panel-heading"><div><span class="section-kicker">02 · INTELIGÊNCIA ARTIFICIAL</span><h2>Registro SGD</h2><p>Gerado automaticamente ao encerrar o atendimento, com base na conversa, na tela e na base de procedimentos.</p></div><span id="aiState" class="state-pill state-idle"><i></i> Aguardando dados</span></div>
+            <div class="ai-step hidden"><div class="step-number">1</div><div class="step-copy"><b>Análise contextual do atendimento</b><small>Executada automaticamente ao encerrar: o Gemini cruza a transcrição com a tela e busca o artigo correspondente na Central de Soluções.</small></div><button id="analyzeBtn" class="btn btn-secondary" disabled>Reanalisar</button></div>
+            <div id="analysisResult" class="analysis-result hidden"><div class="empty-state compact"><span>✧</span><b>A análise será exibida aqui</b><small>Finalize ou inicie a captura e reúna evidências para analisar.</small></div></div>
+            <div class="sgd-section"><div class="sgd-header"><div><span class="section-kicker">DOCUMENTAÇÃO</span><h3>Registro SGD (Procedimento Realizado)</h3></div><span id="sgdState" class="state-pill state-idle"><i></i> Não gerado</span></div><button id="generateBtn" class="btn btn-primary btn-generate" disabled>✦ GERAR REGISTRO SGD</button><div id="sgdSummary" class="sgd-summary hidden"><div class="sgd-topic"><span id="sgdModule" class="module-tag">Geral</span><b id="sgdTopicTitle"></b></div><div class="sgd-fields"><div class="sgd-field-head"><label for="sgdSubject">Assunto (Módulo - Dúvida resumida)</label><button type="button" class="btn btn-quiet btn-mini" id="copySubjectBtn">Copiar Assunto</button></div><input id="sgdSubject" class="sgd-input" maxlength="200" autocomplete="off"/><div class="sgd-field-head"><label for="sgdQuestion">Interpretação da Dúvida do Cliente (p/ colar no SGD)</label><button type="button" class="btn btn-quiet btn-mini" id="copyQuestionBtn">Copiar Dúvida</button></div><textarea id="sgdQuestion" class="sgd-input" rows="3" maxlength="2000"></textarea></div></div><label for="sgdOutput" class="sgd-output-label">Registro SGD (Procedimento Realizado)</label><textarea id="sgdOutput" class="sgd-output" placeholder="O procedimento de resolução pronto para colar no SGD aparecerá aqui (sem repetir a dúvida)..."></textarea><div class="sgd-actions"><button id="copyBtn" class="btn btn-secondary" disabled>Copiar</button><button id="shortBtn" class="btn btn-quiet" disabled>Mais curto</button><button id="didacticBtn" class="btn btn-quiet" disabled>Mais didático</button><button id="validateBtn" class="btn btn-quiet" disabled>Validar Central</button><button id="versionsBtn" class="btn btn-quiet" disabled>Versões</button></div><div id="versionsPanel" class="versions-panel hidden"></div><div id="validationResult" class="validation-result hidden"></div></div>
           </section>
         </div>
         <div class="bottom-note"><span>●</span> Revise o conteúdo gerado antes de inserir no SGD oficial. A IA sinaliza dados não confirmados em vez de presumir procedimentos ou resultados.</div>
@@ -156,7 +212,8 @@
             <div class="page-card-head compact-head"><div><h3>Usuários da plataforma</h3><p>Todos os usuários cadastrados, se estão com o site aberto agora, perfil e filas. A lista se atualiza sozinha a cada 15 segundos.</p></div><button type="button" class="btn btn-primary" id="newUserToggle">+ Novo usuário</button></div>
             <form id="userForm" class="new-user-form hidden">
               <div class="settings-grid">
-                <label>Usuário (login) <input id="newUsername" maxlength="80" pattern="[\w.@\-]{2,80}" title="2 a 80 caracteres, sem espaços" placeholder="ex.: joao.silva" autocomplete="off" required/></label>
+                <label>E-mail corporativo <input id="newEmail" type="email" maxlength="254" placeholder="nome@jdrel.com.br" autocomplete="off"/><small class="field-help">é com ele que o técnico entra (senha ou Google)</small></label>
+                <label>Usuário <small class="field-help">opcional · só administradores entram pelo usuário</small><input id="newUsername" maxlength="80" pattern="[\w.@+\-]{2,80}" title="2 a 80 caracteres, sem espaços" placeholder="ex.: joao.silva" autocomplete="off"/></label>
                 <label>Nome completo <input id="newFullName" maxlength="120" placeholder="ex.: João da Silva" autocomplete="off"/></label>
                 <label>Senha inicial <input id="newPassword" type="password" minlength="10" placeholder="Mín. 10 caracteres" autocomplete="new-password" required/></label>
                 <div class="field-block"><span class="field-title">Perfil</span><div class="profile-row"><select id="newProfile"></select><button type="button" class="btn btn-quiet btn-mini" data-toggle-create="newProfileCreate">+ Novo perfil</button></div><div class="inline-create hidden" id="newProfileCreate" data-create="profile" data-target="newProfile"><input maxlength="40" placeholder="Nome do perfil (ex.: Supervisor)" autocomplete="off"/><select data-access><option value="tecnico">Acesso de técnico</option><option value="admin">Acesso de administrador</option></select><button type="button" class="btn btn-secondary btn-mini" data-inline-create>Criar perfil</button><button type="button" class="btn btn-quiet btn-mini" data-toggle-create="newProfileCreate">Cancelar</button></div></div>
@@ -165,7 +222,7 @@
               <div class="settings-submit"><button class="btn btn-primary" type="submit">Criar usuário</button><button class="btn btn-quiet" type="button" id="newUserCancel">Cancelar</button><span id="userFormMessage" class="muted"></span></div>
             </form>
             <div class="users-toolbar">
-              <input id="userSearch" type="search" placeholder="Buscar por nome ou usuário" autocomplete="off"/>
+              <input id="userSearch" type="search" placeholder="Buscar por nome, e-mail ou usuário" autocomplete="off"/>
               <div class="filter-chips" id="userFilter">
                 <button type="button" class="filter-chip active" data-filter="all">Todos</button>
                 <button type="button" class="filter-chip" data-filter="online">Online</button>
@@ -199,9 +256,21 @@
             <div class="page-card-head compact-head"><div><h3>Integrações e configurações</h3><p>As chaves são armazenadas criptografadas no backend e nunca são devolvidas ao navegador.</p></div></div>
             <form id="settingsForm" class="settings-grid">
               <label>Google Gemini API Key <small class="field-help">Transcrição, análise e geração do SGD. Crie em aistudio.google.com/apikey.</small><span class="key-row"><input id="geminiKey" type="password" placeholder="Cole a chave para cadastrar ou substituir" autocomplete="new-password"/><button type="button" class="btn btn-quiet" id="testGeminiBtn">Testar</button></span><small id="geminiConfigured" class="field-help">Não configurada</small></label>
+              <div class="span-two settings-section"><b>Login com o Google</b><small class="field-help">Ativa o botão “Entrar com o Google” (só e-mails @jdrel.com.br). No console.cloud.google.com › APIs e serviços › Credenciais, crie um <b>ID do cliente OAuth</b> do tipo “Aplicativo da Web” e, em <b>URIs de redirecionamento autorizados</b>, cole o endereço abaixo.</small></div>
+              <label class="span-two">URI de redirecionamento (copie para o Google Cloud) <span class="key-row"><input id="googleRedirectUri" readonly/><button type="button" class="btn btn-quiet" id="copyRedirectUri">Copiar</button></span><small class="field-help">No Railway, abra o painel pelo endereço do Railway para ver o endereço certo (ou defina APP_PUBLIC_URL). Para testar no computador, abra o site por http://localhost:8000.</small></label>
+              <label>Client ID <input id="googleClientId" placeholder="000000000000-xxxx.apps.googleusercontent.com" autocomplete="off"/></label>
+              <label>Client Secret <input id="googleClientSecret" type="password" placeholder="Cole para cadastrar ou substituir" autocomplete="new-password"/><small class="field-help" id="googleSecretState">Não cadastrado</small></label>
+              <div class="span-two settings-section"><b>E-mail de envio (Esqueci a senha)</b><small class="field-help">Conta que envia o link de recuperação, ex.: naoresponda@jdrel.com.br. No Google Workspace, use uma <b>senha de app</b> (Conta Google › Segurança › Verificação em duas etapas › Senhas de app), não a senha normal.</small></div>
+              <label>Servidor SMTP <input id="smtpHost" placeholder="smtp.gmail.com" autocomplete="off"/></label>
+              <label>Porta <input id="smtpPort" type="number" min="1" max="65535" placeholder="587"/></label>
+              <label>E-mail (usuário) <input id="smtpUser" type="email" placeholder="naoresponda@jdrel.com.br" autocomplete="off"/></label>
+              <label>Senha de app <input id="smtpPassword" type="password" placeholder="Cole para cadastrar ou substituir" autocomplete="new-password"/><small class="field-help" id="smtpPasswordState">Não cadastrada</small></label>
+              <label>Remetente <small class="field-help">opcional; em branco usa o e-mail acima</small><input id="smtpFrom" type="email" placeholder="naoresponda@jdrel.com.br" autocomplete="off"/></label>
+              <label>Testar envio <span class="key-row"><input id="mailTestTo" type="email" placeholder="seu e-mail" autocomplete="off"/><button type="button" class="btn btn-quiet" id="mailTestBtn">Enviar teste</button></span><small class="field-help" id="mailTestState">Salve as configurações antes de testar.</small></label>
               <label>Modelo Gemini <input id="geminiModel" value="gemini-3.8-flash"/><small class="field-help">Modelo multimodal para análise e geração.</small></label>
               <label class="span-two">Endereço da Central de Soluções <input id="centralUrl" type="url" placeholder="https://..."/><small class="field-help">Endereço de referência. A consulta oficial exige API ou sincronização autorizada.</small></label>
               <label class="span-two check-row"><span class="switch-line"><input id="centralAutoSearch" type="checkbox" checked/> <b>Buscar automaticamente artigos na Central de Soluções durante a análise</b></span><small class="field-help">Ao analisar um atendimento, o Gemini cria até 3 termos de pesquisa, o site consulta a Central (a mesma busca do campo “Qual sua dúvida?”) e o passo a passo oficial do artigo correspondente é usado no registro SGD. Os artigos encontrados ficam salvos na base de procedimentos.</small></label>
+              <label class="span-two check-row"><span class="switch-line"><input id="centralLocalFirst" type="checkbox" checked/> <b>Buscar primeiro na base de procedimentos (mais rápido)</b></span><small class="field-help">Com os módulos da Central importados, os artigos são procurados na base local, sem esperar a IA nem a internet. A Central online só é consultada quando a base local não encontra nada parecido.</small></label>
               <div class="settings-submit span-two"><button class="btn btn-primary" type="submit">Salvar configurações</button><span id="settingsMessage" class="muted"></span></div>
             </form>
             <div class="security-callout"><b>Segurança e produção</b><p>Este MVP armazena dados no disco local. Antes de uso com clientes reais, publique somente em HTTPS, restrinja o acesso, defina retenção dos arquivos, revise a política LGPD e configure backup/armazenamento privado. Não salve credenciais em variáveis expostas ao frontend.</p></div>
@@ -233,16 +302,30 @@
       <div class="video-modal-head"><div><b id="userModalTitle">Editar usuário</b><span id="userModalInfo"></span></div><button type="button" id="userModalClose" class="video-modal-close" aria-label="Fechar">✕</button></div>
       <div class="user-modal-body settings-grid">
         <label>Nome completo <input id="editFullName" maxlength="120" placeholder="Nome do colaborador"/></label>
+        <label>E-mail corporativo <input id="editEmail" type="email" maxlength="254" placeholder="nome@jdrel.com.br"/><small class="field-help" id="editEmailHelp">login do técnico (senha ou Google)</small></label>
         <div class="field-block"><span class="field-title">Perfil</span><div class="profile-row"><select id="editProfile"></select><button type="button" class="btn btn-quiet btn-mini" data-toggle-create="editProfileCreate">+ Novo perfil</button></div><div class="inline-create hidden" id="editProfileCreate" data-create="profile" data-target="editProfile"><input maxlength="40" placeholder="Nome do perfil (ex.: Supervisor)" autocomplete="off"/><select data-access><option value="tecnico">Acesso de técnico</option><option value="admin">Acesso de administrador</option></select><button type="button" class="btn btn-secondary btn-mini" data-inline-create>Criar perfil</button><button type="button" class="btn btn-quiet btn-mini" data-toggle-create="editProfileCreate">Cancelar</button></div></div>
         <div class="span-two field-block"><span class="field-title">Filas que participa <small class="field-help">marque uma ou mais; crie uma fila nova aqui mesmo se precisar</small></span><div id="editQueues" class="queue-checks"></div><div class="inline-create" data-create="queue" data-target="editQueues"><input maxlength="60" placeholder="Nova fila (ex.: Folha, Fiscal, Contábil)" autocomplete="off"/><button type="button" class="btn btn-secondary btn-mini" data-inline-create>+ Criar fila</button></div></div>
         <label>Nova senha <small class="field-help">deixe em branco para manter a atual</small><input id="editPassword" type="password" minlength="10" autocomplete="new-password" placeholder="Mín. 10 caracteres"/></label>
         <label class="switch-row"><span>Situação da conta <small class="field-help">contas desativadas não conseguem entrar</small></span><span class="switch-line"><input id="editActive" type="checkbox"/> <b id="editActiveLabel">Ativa</b></span></label>
         <div id="userEditError" class="form-error span-two hidden"></div>
       </div>
-      <div class="user-modal-foot"><button type="button" class="btn btn-quiet" id="userModalCancel">Cancelar</button><button type="submit" class="btn btn-primary" id="userEditSave">Salvar alterações</button></div>
+      <div class="user-modal-foot"><button type="button" class="btn btn-danger user-delete-btn" id="userDeleteBtn">Excluir usuário</button><button type="button" class="btn btn-quiet" id="userModalCancel">Cancelar</button><button type="submit" class="btn btn-primary" id="userEditSave">Salvar alterações</button></div>
     </form>
   </div>
   <div id="toastHost" class="toast-host" aria-live="polite"></div>
-  <script src="/static/app.js"></script>
+  <!-- A ordem importa: core.js primeiro e main.js por último. -->
+  <script src="/static/js/core.js"></script>
+  <script src="/static/js/login.js"></script>
+  <script src="/static/js/audio-player.js"></script>
+  <script src="/static/js/screen-recording.js"></script>
+  <script src="/static/js/live-transcription.js"></script>
+  <script src="/static/js/capture.js"></script>
+  <script src="/static/js/sgd.js"></script>
+  <script src="/static/js/history.js"></script>
+  <script src="/static/js/settings.js"></script>
+  <script src="/static/js/presence.js"></script>
+  <script src="/static/js/admin.js"></script>
+  <script src="/static/js/knowledge.js"></script>
+  <script src="/static/js/main.js"></script>
 </body>
 </html>

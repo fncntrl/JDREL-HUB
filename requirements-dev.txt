@@ -1,0 +1,5 @@
+# Dependências só para desenvolvimento e testes (não vão para o Railway).
+# Instalar: .venv\Scripts\python -m pip install -r requirements-dev.txt
+-r requirements.txt
+pytest>=8,<10
+esprima>=4.0,<5

@@ -1,0 +1,15 @@
+/* Artigos da Central usados como referência. */
+
+/* Artigos da Central usados como referência (resultado da análise) */
+.central-refs{border:1px solid #5a3d22;background:#16120e;border-radius:8px;padding:9px 10px;margin-bottom:10px;display:grid;gap:7px}
+.central-refs-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.central-refs-head b{font-size:9px;color:#fba452;letter-spacing:.4px}
+.central-ref-terms,.central-ref-empty{font-size:8px;color:#9a8f80;line-height:1.5}
+.central-ref{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;background:#1d1711;border:1px solid #4a3320;border-radius:7px;padding:7px 9px}
+.central-ref-main{display:flex;align-items:center;gap:7px;min-width:0}
+.central-ref-main b{font-size:9px;color:#fee3c9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.central-ref-meta{display:flex;align-items:center;gap:9px}
+.central-ref-meta a{color:#fba350;font-size:9px;text-decoration:none;white-space:nowrap}
+.central-ref-meta a:hover{text-decoration:underline}
+.central-ref small{grid-column:1/-1;font-size:8px;color:#a99c8b;line-height:1.5}
+.check-row{flex-direction:column}
