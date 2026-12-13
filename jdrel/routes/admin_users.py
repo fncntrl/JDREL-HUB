@@ -29,7 +29,7 @@ def list_users(
             """
             SELECT
                 u.id, u.username, u.email, u.full_name, u.role, u.active,
-                u.google_sub IS NOT NULL AS google_linked,
+                u.google_sub IS NOT NULL AS google_linked, u.email_verified,
                 u.created_at, u.last_seen_at, u.profile_id,
                 COALESCE(p.name, CASE u.role WHEN 'admin'
                     THEN 'Administrador' ELSE 'Técnico' END) AS profile_name,
@@ -65,6 +65,7 @@ def list_users(
         item["active"] = bool(item["active"])
         item["email"] = item["email"] or ""
         item["google_linked"] = bool(item["google_linked"])
+        item["email_verified"] = bool(item["email_verified"])
         item["online"] = item["active"] and presence_online(row["id"])
         item["queues"] = queues_by_user.get(row["id"], [])
         item["is_me"] = row["id"] == admin["id"]

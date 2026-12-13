@@ -9,7 +9,7 @@ import sqlite3
 from typing import Any
 import uuid
 
-from jdrel.config import DB_PATH, utc_now
+from jdrel.config import DB_PATH, log, utc_now
 from jdrel.security import hash_password, verify_password
 from jdrel.utils import safe_json
 
@@ -290,6 +290,29 @@ def _migration_12_user_deleted(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE users ADD COLUMN deleted_at TEXT")
 
 
+def _migration_13_email_verification(conn: sqlite3.Connection) -> None:
+    """Cadastro pelo próprio colaborador só vale depois de confirmar o
+    e-mail pelo link enviado. As contas que já existiam (criadas pelo
+    administrador ou pelo Google) contam como confirmadas."""
+    conn.executescript(
+        """
+        ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1;
+
+        CREATE TABLE IF NOT EXISTS email_verifications (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT UNIQUE NOT NULL,
+            expires_at TEXT NOT NULL,
+            used_at TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_email_verifications_user
+            ON email_verifications(user_id);
+        """
+    )
+
+
 MIGRATIONS = [
     _migration_1_transcript_segments,
     _migration_2_knowledge_fts,
@@ -303,6 +326,7 @@ MIGRATIONS = [
     _migration_10_user_email,
     _migration_11_password_resets,
     _migration_12_user_deleted,
+    _migration_13_email_verification,
 ]
 
 
@@ -441,7 +465,7 @@ def init_db() -> None:
 
         # Criação ou atualização do administrador definido no .env.
         username = os.getenv("ADMIN_USERNAME", "admin").strip() or "admin"
-        password = os.getenv("ADMIN_PASSWORD", "")
+        password = env_admin_password()
 
         if password:
             existing = conn.execute(
@@ -489,6 +513,29 @@ def init_db() -> None:
                         utc_now(),
                     ),
                 )
+
+
+ADMIN_PASSWORD_MIN_PRODUCTION = 12
+
+
+def env_admin_password() -> str:
+    """ADMIN_PASSWORD do ambiente, se puder ser usada.
+
+    Em produção, uma senha curta é recusada: o usuário "admin" é previsível
+    e é a conta mais poderosa do sistema. O administrador que já existe
+    continua com a senha atual (nada é apagado) e o motivo vai para o log."""
+    password = os.getenv("ADMIN_PASSWORD", "")
+    production = os.getenv("APP_ENV", "development").lower() == "production"
+
+    if password and production and len(password) < ADMIN_PASSWORD_MIN_PRODUCTION:
+        log.error(
+            "ADMIN_PASSWORD ignorada: em produção ela precisa ter pelo menos %s "
+            "caracteres. Defina uma senha longa nas variáveis do Railway.",
+            ADMIN_PASSWORD_MIN_PRODUCTION,
+        )
+        return ""
+
+    return password
 
 
 def write_audit(

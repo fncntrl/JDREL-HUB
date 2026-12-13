@@ -199,9 +199,10 @@ async def fetch_central_article(code: int) -> dict[str, Any]:
             follow_redirects=True,
         )
     except httpx.HTTPError as exc:
+        log.warning("Central: falha ao abrir o artigo: %s", exc)
         raise HTTPException(
             status_code=502,
-            detail=f"Não foi possível acessar a Central: {str(exc)[:200]}",
+            detail="Não foi possível acessar a Central de Soluções agora. Tente de novo em instantes.",
         )
 
     if response.status_code >= 400:

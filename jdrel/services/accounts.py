@@ -75,6 +75,23 @@ def public_base_url(request: Request) -> str:
     return fixed or str(request.base_url).rstrip("/")
 
 
+def email_link_base(request: Request) -> str:
+    """Endereço usado nos links enviados por e-mail.
+
+    Em produção exige APP_PUBLIC_URL: montado a partir do cabeçalho Host
+    (que quem faz a requisição escolhe), o link de nova senha da vítima
+    poderia apontar para o site de um atacante e entregar o token a ele."""
+    production = os.getenv("APP_ENV", "development").lower() == "production"
+
+    if production and not os.getenv("APP_PUBLIC_URL", "").strip():
+        raise HTTPException(
+            status_code=503,
+            detail="O envio de links por e-mail precisa da variável APP_PUBLIC_URL. Fale com o administrador.",
+        )
+
+    return public_base_url(request)
+
+
 def google_client_id() -> str:
     return effective_setting("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_ID").strip()
 
@@ -197,6 +214,20 @@ def find_or_create_google_user(account: dict[str, Any]) -> tuple[sqlite3.Row, bo
         if row:
             if not row["active"]:
                 raise AuthFlowError("inactive")
+
+            if not row["email_verified"]:
+                # Cadastro com senha que nunca foi confirmado: pode ter sido
+                # feito por outra pessoa com este e-mail. O Google provou de
+                # quem é o e-mail, então a senha desse cadastro deixa de valer.
+                conn.execute(
+                    "UPDATE users SET email_verified = 1, password_hash = ? WHERE id = ?",
+                    (hash_password(secrets.token_urlsafe(32)), row["id"]),
+                )
+                conn.execute("DELETE FROM web_sessions WHERE user_id = ?", (row["id"],))
+                conn.execute(
+                    "UPDATE email_verifications SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+                    (utc_now(), row["id"]),
+                )
 
             if row["google_sub"] != account["sub"]:
                 conn.execute(

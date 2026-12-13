@@ -279,9 +279,14 @@ async def _gemini_request(
 
     if status >= 400:
         # Chave inválida, pedido malformado etc.: outro modelo não resolve.
+        # Detalhe do provedor só no log do servidor, não para o navegador.
+        log.warning("Gemini recusou o pedido (%s): %s", status, response.text[:700])
         raise HTTPException(
             status_code=502,
-            detail=f"Erro da API Gemini ({status}): {response.text[:700]}",
+            detail=(
+                f"Erro da API Gemini ({status}). Se persistir, o administrador "
+                "deve conferir a chave em Chaves API & Conta."
+            ),
         )
 
     try:

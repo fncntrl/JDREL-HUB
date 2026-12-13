@@ -227,6 +227,8 @@ function renderUsersTable() {
   $('usersTableBody').innerHTML = rows.map((u) => {
     const status = !u.active
       ? '<span class="presence presence-off-account"><i></i>Desativado</span>'
+      : !u.email_verified
+        ? '<span class="presence presence-pending" title="Cadastrou-se mas ainda não abriu o link enviado por e-mail"><i></i>Aguardando confirmação</span>'
       : u.online
         ? '<span class="presence presence-on"><i></i>Online</span>'
         : `<span class="presence presence-off"><i></i>Offline</span><small>${escapeHtml(fmtRelative(u.last_seen_at))}</small>`;

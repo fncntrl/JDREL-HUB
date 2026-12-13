@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from jdrel.config import APP_ENV, BASE_DIR
+from jdrel.config import APP_ENV, BASE_DIR, MAX_VIDEO_MB
 from jdrel.http_client import close_http_client, open_http_client
 from jdrel.routes import (
     admin_settings,
@@ -37,10 +37,17 @@ async def lifespan(_app: FastAPI):
         await close_http_client()
 
 
+# Em produção a documentação automática (/docs, /redoc, /openapi.json)
+# fica desligada: entregaria a qualquer visitante o mapa de toda a API.
+_PUBLIC_DOCS = APP_ENV != "production"
+
 app = FastAPI(
     title="JDREL HUB — Suporte IA",
     version="0.2.0",
     lifespan=lifespan,
+    docs_url="/docs" if _PUBLIC_DOCS else None,
+    redoc_url="/redoc" if _PUBLIC_DOCS else None,
+    openapi_url="/openapi.json" if _PUBLIC_DOCS else None,
 )
 
 app.mount(
@@ -62,9 +69,51 @@ for module in (
     app.include_router(module.router)
 
 
+# Maior requisição aceita: a gravação de tela (o maior upload) + folga.
+MAX_REQUEST_BYTES = (MAX_VIDEO_MB + 5) * 1024 * 1024
+
+# Só recursos do próprio site, mais as fontes do Google e o WebSocket do
+# Gemini Live. "blob:" em script-src: o AudioWorklet da transcrição ao vivo
+# é carregado de um blob criado pelo próprio site. Limita o estrago de
+# qualquer XSS (script de fora não carrega, dados não saem para outro site).
+CONTENT_SECURITY_POLICY = "; ".join(
+    (
+        "default-src 'self'",
+        "script-src 'self' blob:",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com",
+        "img-src 'self' data: blob:",
+        "media-src 'self' blob:",
+        "connect-src 'self' wss://generativelanguage.googleapis.com",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    )
+)
+
+
+@app.middleware("http")
+async def limit_request_size(request: Request, call_next):
+    """Recusa logo de saída um corpo maior que o limite (antes de o servidor
+    gravar o upload inteiro em arquivo temporário)."""
+    length = request.headers.get("content-length", "")
+
+    if length.isdigit() and int(length) > MAX_REQUEST_BYTES:
+        return JSONResponse(
+            status_code=413,
+            content={"detail": f"O envio excede o limite de {MAX_VIDEO_MB} MB."},
+        )
+
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
+
+    # setdefault: a rota de mídia usa um CSP próprio, mais restrito (sandbox).
+    response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
 
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -127,7 +176,6 @@ async def health():
     return {
         "ok": True,
         "service": "jdrel-suporte-ia",
-        "version": app.version,
     }
 
 

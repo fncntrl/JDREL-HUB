@@ -49,6 +49,8 @@
 .presence-off i{background:#5f6688}
 .presence-off-account{color:#ee8a91;border-color:#5a2a31;background:#2a171b}
 .presence-off-account i{background:#ee626c}
+.presence-pending{color:#f2c27a;border-color:#5a4426;background:#2a2117}
+.presence-pending i{background:#f0a93a}
 @keyframes presencePulse{50%{opacity:.45}}
 .user-cell{display:flex;align-items:center;gap:9px}
 .user-cell>div{display:flex;flex-direction:column;gap:3px;min-width:0}

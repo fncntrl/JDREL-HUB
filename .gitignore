@@ -32,3 +32,6 @@ env/
 Thumbs.db
 # Testes
 .pytest_cache/
+
+# Relatório de auditoria de segurança: só local (o repositório é público).
+SEGURANCA.md

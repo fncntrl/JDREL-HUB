@@ -26,6 +26,10 @@ class ResetPasswordInput(BaseModel):
     password: str = Field(min_length=10, max_length=256)
 
 
+class ConfirmEmailInput(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+
+
 class MailTestInput(BaseModel):
     to: str = Field(default="", max_length=254)
 

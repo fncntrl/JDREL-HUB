@@ -19,8 +19,8 @@ const AUTH_ERRORS = {
 // de senha não fica no histórico do navegador).
 const loginUrl = (() => {
   const params = new URLSearchParams(window.location.search);
-  const data = { resetToken: params.get('reset') || '', authError: params.get('auth_error') || '' };
-  if (data.resetToken || data.authError) window.history.replaceState(null, '', window.location.pathname);
+  const data = { resetToken: params.get('reset') || '', confirmToken: params.get('confirm') || '', authError: params.get('auth_error') || '' };
+  if (data.resetToken || data.confirmToken || data.authError) window.history.replaceState(null, '', window.location.pathname);
   return data;
 })();
 
@@ -31,7 +31,7 @@ function showLoginTab(tab) {
     button.setAttribute('aria-selected', String(active));
   });
   document.querySelectorAll('[data-login-pane]').forEach((pane) => pane.classList.toggle('hidden', pane.dataset.loginPane !== tab));
-  ['loginError', 'registerError', 'forgotError', 'resetError'].forEach((id) => $(id).classList.add('hidden'));
+  ['loginError', 'registerError', 'registerDone', 'forgotError', 'resetError'].forEach((id) => $(id).classList.add('hidden'));
   const focus = { login: 'loginUser', register: 'registerName', forgot: 'forgotEmail', reset: 'resetPassword' }[tab];
   $(focus)?.focus();
 }
@@ -58,6 +58,13 @@ function showLoginError(id, message) {
 function loadAuthConfig() {
   if (loginUrl.resetToken) {
     showLoginTab('reset');
+  } else if (loginUrl.confirmToken) {
+    const token = loginUrl.confirmToken;
+    loginUrl.confirmToken = '';
+    showLoginTab('login');
+    api('/api/register/confirm', { method: 'POST', body: { token } })
+      .then((result) => { enterApp(result); toast('E-mail confirmado. Bem-vindo(a) ao JDREL HUB!', 'success'); })
+      .catch((error) => showLoginError('loginError', error.message));
   } else if (loginUrl.authError) {
     showLoginTab('login');
     showLoginError('loginError', AUTH_ERRORS[loginUrl.authError] || AUTH_ERRORS.google_invalid);
@@ -93,6 +100,7 @@ $('loginForm').addEventListener('submit', (event) => {
 $('registerForm').addEventListener('submit', (event) => {
   event.preventDefault();
   $('registerError').classList.add('hidden');
+  $('registerDone').classList.add('hidden');
   const email = $('registerEmail').value.trim().toLowerCase();
   if (!email.endsWith(`@${authConfig.emailDomain}`)) {
     showLoginError('registerError', `Use o seu e-mail corporativo (@${authConfig.emailDomain}).`);
@@ -107,9 +115,10 @@ $('registerForm').addEventListener('submit', (event) => {
       const result = await api('/api/register', {
         method: 'POST', body: { full_name: $('registerName').value.trim(), email, password: $('registerPassword').value },
       });
+      // A conta só vale depois de confirmar o e-mail pelo link enviado.
       $('registerForm').reset();
-      enterApp(result);
-      toast('Conta criada. Bem-vindo(a) ao JDREL HUB!', 'success');
+      $('registerDone').textContent = result.message;
+      $('registerDone').classList.remove('hidden');
     } catch (error) { showLoginError('registerError', error.message); }
   });
 });
