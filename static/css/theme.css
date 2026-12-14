@@ -115,3 +115,9 @@ input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):
   .video-quality{display:flex;align-items:center;gap:8px;width:100%}
   .video-quality select{flex:1;min-width:0}
 }
+
+@media (max-width:640px){
+  .kb-toolbar{flex-wrap:wrap}
+  .kb-toolbar input{flex-basis:100%}
+  .kb-toolbar .proc-module-select{flex:1;max-width:none}
+}

@@ -16,11 +16,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from jdrel.config import STORAGE_DIR, utc_now
-from jdrel.database import db, load_segments, write_audit
+from jdrel.database import db, fold, load_segments, write_audit
 from jdrel.deps import attendance_row, get_current_user, require_admin
 from jdrel.schemas import BulkDeleteInput, SgdSaveInput, SgdSummaryInput
 from jdrel.services.central import _attendance_links, _links_summary
 from jdrel.services.media import media_file, media_summary
+from jdrel.services.modules import canonical_module, known_modules, module_queues
 from jdrel.services.transcription import _transcription_locks
 from jdrel.utils import MEDIA_SUFFIXES, safe_json
 
@@ -105,6 +106,30 @@ def finish_attendance(
     return {"ok": True}
 
 
+# Atendimento com menos de 30 s é descartado ao encerrar (teste ou clique sem
+# querer). O servidor aceita até 45 s, pela demora do envio dos últimos trechos.
+DISCARD_MAX_SECONDS = 45
+
+
+@router.post("/api/attendances/{attendance_id}/discard")
+def discard_attendance(
+    attendance_id: str,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    """Apaga o atendimento curto que acabou de ser gravado (o próprio dono)."""
+    row = attendance_row(attendance_id, user)
+
+    if row["status"] == "finalizado":
+        raise HTTPException(status_code=409, detail="Atendimento já encerrado: só o administrador pode excluí-lo.")
+
+    elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(row["started_at"])).total_seconds()
+    if elapsed > DISCARD_MAX_SECONDS:
+        raise HTTPException(status_code=409, detail="Só atendimentos de poucos segundos podem ser descartados.")
+
+    _delete_attendances([row], user, action="attendance_discarded")
+    return {"ok": True}
+
+
 @router.get("/api/attendances")
 def list_attendances(
     user: dict[str, str] = Depends(get_current_user),
@@ -175,7 +200,9 @@ def delete_attendance(
     return {"ok": True}
 
 
-def _delete_attendances(rows: list[sqlite3.Row], user: dict[str, str]) -> None:
+def _delete_attendances(
+    rows: list[sqlite3.Row], user: dict[str, str], action: str = "attendance_deleted"
+) -> None:
     """Apaga os atendimentos do banco e seus arquivos (gravações e quadros)."""
     ids = [row["id"] for row in rows]
 
@@ -196,7 +223,7 @@ def _delete_attendances(rows: list[sqlite3.Row], user: dict[str, str]) -> None:
 
         write_audit(
             user["id"],
-            "attendance_deleted",
+            action,
             attendance_id=row["id"],
             detail=f"iniciado em {row['started_at']}",
         )
@@ -397,7 +424,7 @@ def save_sgd_summary(
             WHERE id = ?
             """,
             (
-                payload.module.strip(),
+                canonical_module(conn, payload.module) or "Geral",
                 payload.subject.strip(),
                 payload.question.strip(),
                 attendance_id,
@@ -444,10 +471,17 @@ NO_QUEUE = "none"
 GROUP_PREVIEW = 6
 
 
+# O módulo do atendimento tem fila? (Painel › Filas › módulos)
+_MODULE_MAPPED = (
+    "EXISTS (SELECT 1 FROM queue_modules qm0 "
+    "WHERE fold(qm0.module) = fold(a.sgd_module))"
+)
+
+
 def _procedures_filter(
-    user: dict[str, str], q: str, queue: str
+    user: dict[str, str], q: str, queue: str, module: str = ""
 ) -> tuple[str, list[Any]]:
-    """WHERE da base: visibilidade, pesquisa e fila de quem atendeu."""
+    """WHERE da base: visibilidade, pesquisa, módulo e fila."""
     where, args = _procedures_scope(user)
     term = q.strip()
 
@@ -461,12 +495,25 @@ def _procedures_filter(
         ) + ")"
         args = [*args, *([_like(term)] * len(fields))]
 
-    # O atendimento fica na(s) fila(s) de quem atendeu.
+    if module.strip():
+        where += " AND fold(a.sgd_module) = ?"
+        args = [*args, fold(module)]
+
+    # Fila do atendimento: a do módulo dele (ex.: Utilitários → SUtecnica).
+    # Módulo sem fila definida: as filas de quem atendeu.
     if queue == NO_QUEUE:
-        where += " AND NOT EXISTS (SELECT 1 FROM user_queues uq WHERE uq.user_id = a.user_id)"
+        where += (
+            f" AND NOT {_MODULE_MAPPED}"
+            " AND NOT EXISTS (SELECT 1 FROM user_queues uq WHERE uq.user_id = a.user_id)"
+        )
     elif queue:
-        where += " AND EXISTS (SELECT 1 FROM user_queues uq WHERE uq.user_id = a.user_id AND uq.queue_id = ?)"
-        args = [*args, queue]
+        where += (
+            " AND (EXISTS (SELECT 1 FROM queue_modules qm WHERE qm.queue_id = ?"
+            " AND fold(qm.module) = fold(a.sgd_module))"
+            f" OR (NOT {_MODULE_MAPPED} AND EXISTS (SELECT 1 FROM user_queues uq"
+            " WHERE uq.user_id = a.user_id AND uq.queue_id = ?)))"
+        )
+        args = [*args, queue, queue]
 
     return where, args
 
@@ -517,6 +564,7 @@ def _query_procedures(
         ):
             queues_by_user.setdefault(link["user_id"], []).append(link["name"])
 
+    by_module = module_queues(conn)
     is_admin = user["role"] == "admin"
     items = []
     for row in rows:
@@ -526,7 +574,7 @@ def _query_procedures(
         item["has_sgd"] = bool(item["has_sgd"])
         item["has_screen"] = media_file(item["id"], "screen_recording") is not None
         item["has_thumb"] = _first_frame(item["id"]) is not None
-        item["queues"] = queues_by_user.get(author_id, [])
+        item["queues"] = by_module.get(fold(item["sgd_module"])) or queues_by_user.get(author_id, [])
         item["mine"] = mine
         # Abrir completo (gravações e transcrição): só o dono e o admin.
         item["can_open"] = mine or is_admin
@@ -540,10 +588,11 @@ def list_procedures(
     q: str = Query("", max_length=200),
     page: int = Query(1, ge=1, le=100000),
     queue: str = Query("", max_length=64),
+    module: str = Query("", max_length=60),
     user: dict[str, str] = Depends(get_current_user),
 ):
     """Atendimentos da base (todos ou de uma fila), paginados."""
-    where, args = _procedures_filter(user, q, queue)
+    where, args = _procedures_filter(user, q, queue, module)
 
     with db() as conn:
         total, items = _query_procedures(
@@ -559,9 +608,17 @@ def list_procedures(
     }
 
 
+@router.get("/api/modules")
+def list_modules(user: dict[str, str] = Depends(get_current_user)):
+    """Nomes de módulo para sugerir ao editar o registro e para filtrar a base."""
+    with db() as conn:
+        return {"items": known_modules(conn)}
+
+
 @router.get("/api/procedures/groups")
 def procedure_groups(
     q: str = Query("", max_length=200),
+    module: str = Query("", max_length=60),
     user: dict[str, str] = Depends(get_current_user),
 ):
     """A base agrupada por fila: as filas de quem atende, com os atendimentos
@@ -579,20 +636,35 @@ def procedure_groups(
 
         groups = []
         for queue in queues:
-            where, args = _procedures_filter(user, q, queue["id"])
+            where, args = _procedures_filter(user, q, queue["id"], module)
             total, items = _query_procedures(conn, user, where, args, GROUP_PREVIEW)
             groups.append({
                 "id": queue["id"], "name": queue["name"], "mine": bool(queue["mine"]),
                 "total": total, "items": items,
             })
 
-        where, args = _procedures_filter(user, q, NO_QUEUE)
+        where, args = _procedures_filter(user, q, NO_QUEUE, module)
         total, items = _query_procedures(conn, user, where, args, GROUP_PREVIEW)
-        where, args = _procedures_filter(user, q, "")
+        where, args = _procedures_filter(user, q, "", module)
         overall = conn.execute(
             f"SELECT COUNT(*) FROM attendances a JOIN users u ON a.user_id = u.id WHERE {where}",
             args,
         ).fetchone()[0]
+        # Módulos com atendimentos visíveis (para o filtro), sem o próprio filtro.
+        where, args = _procedures_filter(user, q, "")
+        modules = [
+            {"name": row[0], "total": row[1]}
+            for row in conn.execute(
+                f"""
+                SELECT MIN(TRIM(a.sgd_module)) AS name, COUNT(*) FROM attendances a
+                JOIN users u ON a.user_id = u.id
+                WHERE {where} AND fold(a.sgd_module) <> ''
+                GROUP BY fold(a.sgd_module)
+                ORDER BY fold(a.sgd_module)
+                """,
+                args,
+            )
+        ]
 
     groups.sort(key=lambda g: (not g["mine"], g["name"].lower()))
     if total:
@@ -600,6 +672,7 @@ def procedure_groups(
 
     return {
         "groups": groups,
+        "modules": modules,
         "total": overall,
         "preview": GROUP_PREVIEW,
         "can_delete": user["role"] == "admin",

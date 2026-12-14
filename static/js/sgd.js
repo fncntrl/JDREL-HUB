@@ -198,7 +198,10 @@ async function centralLivePreview() {
 function renderSgdSummary({ module = '', subject = '', question = '' } = {}) {
   const has = Boolean(subject || question);
   $('sgdSummary').classList.toggle('hidden', !has);
-  $('sgdModule').textContent = module || 'Geral';
+  $('sgdModule').value = module || 'Geral';
+  $('sgdModule').dataset.previous = $('sgdModule').value;
+  sizeModuleInput();
+  loadModuleOptions();
   $('sgdSubject').value = subject || '';
   $('sgdQuestion').value = question || '';
   $('sgdTopicTitle').textContent = subject || '';
@@ -212,12 +215,51 @@ function saveSgdSummarySoon() {
     if (!state.attendanceId) return;
     try {
       await api(`/api/attendances/${state.attendanceId}/sgd-summary`, {
-        method: 'PUT', body: { module: $('sgdModule').textContent, subject: $('sgdSubject').value, question: $('sgdQuestion').value },
+        method: 'PUT', body: { module: $('sgdModule').value.trim() || 'Geral', subject: $('sgdSubject').value, question: $('sgdQuestion').value },
       });
     } catch (error) { toast(`Não foi possível salvar o assunto: ${error.message}`, 'error'); }
   }, 800);
 }
 $('sgdSubject').addEventListener('input', saveSgdSummarySoon);
+
+// Módulo editável: a lista vem dos módulos conhecidos (Central + filas), mas
+// aceita outro nome. Trocar o módulo também troca o começo do Assunto
+// ("Módulo - Dúvida"), se ele ainda estiver no formato padrão.
+let moduleOptionsLoaded = false;
+async function loadModuleOptions() {
+  if (moduleOptionsLoaded) return;
+  moduleOptionsLoaded = true;
+  try {
+    const data = await api('/api/modules');
+    $('sgdModuleList').innerHTML = (data.items || []).map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
+  } catch (_) { moduleOptionsLoaded = false; }
+}
+function sizeModuleInput() {
+  const input = $('sgdModule');
+  input.style.width = `${Math.min(Math.max((input.value || input.placeholder).length, 5) + 2, 28)}ch`;
+}
+function applyModuleChange() {
+  const input = $('sgdModule');
+  const next = input.value.trim().replace(/\s+/g, ' ');
+  const previous = input.dataset.previous || '';
+  if (!next || next === previous) { if (!next) input.value = previous || 'Geral'; sizeModuleInput(); return; }
+  const subject = $('sgdSubject').value;
+  const prefix = `${previous} - `;
+  if (previous && subject.toLocaleLowerCase('pt-BR').startsWith(prefix.toLocaleLowerCase('pt-BR'))) {
+    $('sgdSubject').value = `${next} - ${subject.slice(prefix.length)}`;
+  }
+  input.value = next;
+  input.dataset.previous = next;
+  sizeModuleInput();
+  saveSgdSummarySoon();
+}
+$('sgdModule').addEventListener('input', sizeModuleInput);
+$('sgdModule').addEventListener('change', applyModuleChange);
+$('sgdModule').addEventListener('focus', loadModuleOptions);
+$('sgdModule').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') { event.preventDefault(); event.target.blur(); }
+  if (event.key === 'Escape') { event.target.value = event.target.dataset.previous || 'Geral'; event.target.blur(); }
+});
 $('sgdQuestion').addEventListener('input', saveSgdSummarySoon);
 
 async function copyField(id, label) {

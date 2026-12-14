@@ -205,6 +205,10 @@ class OnboardingInput(BaseModel):
     queue_ids: list[str] = Field(default_factory=list, max_length=50)
 
 
+class QueueModulesInput(BaseModel):
+    modules: list[str] = Field(default_factory=list, max_length=60)
+
+
 class QueueInput(BaseModel):
     name: str = Field(min_length=1, max_length=60)
 

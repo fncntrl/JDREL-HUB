@@ -14,10 +14,17 @@ from jdrel.config import DB_PATH, log, utc_now
 from jdrel.security import hash_password, verify_password
 from jdrel.utils import safe_json
 
+def fold(text: str | None) -> str:
+    """Texto para comparar nomes: sem espaços sobrando e sem diferenciar
+    maiúsculas, também com acento (o NOCASE do SQLite só vale para A-Z)."""
+    return " ".join((text or "").split()).casefold()
+
+
 @contextmanager
 def db():
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
+    conn.create_function("fold", 1, fold, deterministic=True)
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA synchronous = NORMAL")
@@ -340,6 +347,35 @@ def _migration_15_onboarding(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_16_queue_modules(conn: sqlite3.Connection) -> None:
+    """Módulos de cada fila: na Base de Procedimentos, o atendimento vai para
+    a fila do módulo dele (ex.: Utilitários → SUtecnica), e não para todas as
+    filas de quem atendeu. Já vem com a divisão aprovada, se as filas existem."""
+    from jdrel.services.modules import DEFAULT_QUEUE_MODULES
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS queue_modules (
+            queue_id TEXT NOT NULL REFERENCES queues(id) ON DELETE CASCADE,
+            module TEXT NOT NULL COLLATE NOCASE,
+            PRIMARY KEY (queue_id, module)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_queue_modules_module
+            ON queue_modules(module);
+        """
+    )
+    for queue_name, modules in DEFAULT_QUEUE_MODULES.items():
+        row = conn.execute(
+            "SELECT id FROM queues WHERE name = ? COLLATE NOCASE", (queue_name,)
+        ).fetchone()
+        if row:
+            conn.executemany(
+                "INSERT OR IGNORE INTO queue_modules(queue_id, module) VALUES (?, ?)",
+                [(row[0], module) for module in modules],
+            )
+
+
 MIGRATIONS = [
     _migration_1_transcript_segments,
     _migration_2_knowledge_fts,
@@ -356,6 +392,7 @@ MIGRATIONS = [
     _migration_13_email_verification,
     _migration_14_login_known_ips,
     _migration_15_onboarding,
+    _migration_16_queue_modules,
 ]
 
 

@@ -71,6 +71,18 @@
 .queue-actions{margin-left:auto;display:flex;gap:6px}
 .btn-danger-quiet{color:#ee8a91}
 .queue-members{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+.queue-modules{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:9px;font-size:11px}
+.queue-modules-label{font-weight:600;color:#9aa0ad}
+.queue-module{font-size:11px;font-weight:600;color:#cfe0ff;background:#1f2a3d;border:1px solid #33476b;border-radius:5px;padding:3px 7px}
+.queue-modules-editor{margin-top:10px;padding:11px;border:1px solid #333742;border-radius:8px;background:#15171b}
+.queue-modules-editor p{margin:0 0 9px;font-size:12px}
+.queue-module-checks{display:flex;flex-wrap:wrap;gap:6px}
+.queue-module-check{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#d9dce3;background:#22252c;border:1px solid #343944;border-radius:6px;padding:5px 9px;cursor:pointer}
+.queue-module-check.is-taken{opacity:.5;cursor:not-allowed}
+.queue-module-check small{color:#9aa0ad}
+.queue-modules-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px}
+.queue-modules-actions .queue-module-new{flex:1 1 200px;min-width:0;padding:6px 9px;font-size:12px}
+.queue-modules-actions .spacer{flex:1}
 .queue-member{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#c8ccd6;background:#22252c;border:1px solid #343944;border-radius:20px;padding:4px 9px}
 .queue-member i{width:6px;height:6px;border-radius:50%;background:#696f7e}
 .queue-member.is-online i{background:#35c99a}
