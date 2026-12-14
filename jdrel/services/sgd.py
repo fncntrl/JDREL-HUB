@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from jdrel.config import utc_now
 from jdrel.database import db, write_audit
 from jdrel.services.gemini import extract_json
+from jdrel.services.modules import canonical_module
 
 LENGTH_INSTRUCTIONS = {
     "normal": (
@@ -30,16 +31,26 @@ LENGTH_INSTRUCTIONS = {
 }
 
 
-def sgd_instructions(length_instruction: str) -> str:
+def _module_rule(modules: list[str] | None) -> str:
+    if not modules:
+        return """- 'modulo': nome curto do sistema/módulo tratado (ex.: Onvio, Folha,
+  Escrita Fiscal, Contábil, Backup em Nuvem). Use 'Geral' só se não for
+  possível identificar."""
+    return f"""- 'modulo': o sistema/módulo tratado. Escolha UM destes nomes, escrito
+  exatamente assim: {", ".join(modules)}.
+  A Base de Procedimentos usa esse nome para filtrar e para pôr o
+  atendimento na fila certa. Se nenhum servir, use um nome curto e claro.
+  Use 'Geral' só se não for possível identificar."""
+
+
+def sgd_instructions(length_instruction: str, modules: list[str] | None = None) -> str:
     """Regras do registro SGD (usadas na geração e na análise combinada)."""
     return f"""
 Gere um registro para o SGD em português brasileiro.
 
 Retorne SOMENTE JSON com as chaves 'modulo', 'assunto', 'duvida' e 'registro':
 
-- 'modulo': nome curto do sistema/módulo tratado (ex.: Onvio, Folha,
-  Escrita Fiscal, Contábil, Backup em Nuvem). Use 'Geral' só se não for
-  possível identificar.
+{_module_rule(modules)}
 - 'assunto': "<Módulo> - <dúvida resumida>", em uma linha de até 120
   caracteres, no estilo de título (ex.: "Onvio - Como preencher a
   planilha padrão de cadastro de usuários de cliente?").
@@ -175,6 +186,7 @@ def save_generated_sgd(
         )
 
     with db() as conn:
+        module = canonical_module(conn, module) or "Geral"
         conn.execute(
             """
             UPDATE attendances

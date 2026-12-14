@@ -1,10 +1,10 @@
 // Base de Procedimentos: histórico de toda a equipe em cards, agrupado pela
-// fila de quem atendeu. Cada atendimento
+// fila do módulo (ou de quem atendeu, se o módulo não tem fila). Cada atendimento
 // encerrado aparece para todos, com a gravação da tela e o registro SGD;
 // abrir completo (áudios e transcrição) é do dono e do administrador;
 // excluir, só do administrador.
 
-const procState = { items: [], total: 0, page: 1, perPage: 30, q: '', queue: '', groups: [], preview: 6, canDelete: false, selected: new Set(), timer: null, modalId: null, returnFocus: null, detail: null };
+const procState = { items: [], total: 0, page: 1, perPage: 30, q: '', module: '', modules: [], queue: '', groups: [], preview: 6, canDelete: false, selected: new Set(), timer: null, modalId: null, returnFocus: null, detail: null };
 function procLabel(item) { return new Date(item.started_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); }
 function procInitials(name) { return String(name || '?').replace(/\(.*\)/, '').trim().split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?'; }
 function procTitle(item) { return item.sgd_subject || (item.status === 'finalizado' ? 'Atendimento sem registro SGD' : 'Atendimento em andamento'); }
@@ -12,17 +12,22 @@ function procTitle(item) { return item.sgd_subject || (item.status === 'finaliza
 async function loadProcedures() {
   $('procGrid').innerHTML = '<div class="loading-line">Carregando atendimentos…</div>';
   procState.selected.clear();
-  const q = procState.q ? `q=${encodeURIComponent(procState.q)}` : '';
+  const filters = new URLSearchParams();
+  if (procState.q) filters.set('q', procState.q);
+  if (procState.module) filters.set('module', procState.module);
   try {
-    const listParams = new URLSearchParams({ page: String(procState.page), queue: procState.queue });
-    if (procState.q) listParams.set('q', procState.q);
+    const listParams = new URLSearchParams(filters);
+    listParams.set('page', String(procState.page));
+    listParams.set('queue', procState.queue);
     const [groups, list] = await Promise.all([
-      api(`/api/procedures/groups${q ? `?${q}` : ''}`),
+      api(`/api/procedures/groups${filters.toString() ? `?${filters}` : ''}`),
       procState.queue ? api(`/api/procedures?${listParams}`) : null,
     ]);
     procState.groups = groups.groups;
     procState.preview = groups.preview;
     procState.canDelete = groups.can_delete;
+    procState.modules = groups.modules || [];
+    renderProcModules();
     if (procState.queue && !groups.groups.some((g) => g.id === procState.queue) && !list?.total) procState.queue = '';
     if (list && procState.queue) Object.assign(procState, { items: list.items, total: list.total, perPage: list.per_page });
     else {
@@ -30,7 +35,7 @@ async function loadProcedures() {
       groups.groups.forEach((g) => g.items.forEach((item) => seen.set(item.id, item)));
       Object.assign(procState, { items: [...seen.values()], total: groups.total });
     }
-    if (!procState.q) $('knowledgeCount').textContent = groups.total;
+    if (!procState.q && !procState.module) $('knowledgeCount').textContent = groups.total;
     procState.overall = groups.total;
     renderProcedures();
   } catch (error) {
@@ -38,6 +43,17 @@ async function loadProcedures() {
     $('procPager').classList.add('hidden');
     $('procGrid').innerHTML = `<div class="loading-line">${escapeHtml(error.message)}</div>`;
   }
+}
+// Filtro por módulo: a lista mostra os módulos que já têm atendimentos.
+function renderProcModules() {
+  const select = $('procModule');
+  const names = procState.modules.map((m) => m.name);
+  if (procState.module && !names.some((n) => n.toLocaleLowerCase('pt-BR') === procState.module.toLocaleLowerCase('pt-BR'))) {
+    procState.modules = [...procState.modules, { name: procState.module, total: 0 }];
+  }
+  select.innerHTML = '<option value="">Todos os módulos</option>' + procState.modules
+    .map((m) => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)} (${fmtCount(m.total)})</option>`).join('');
+  select.value = procState.module;
 }
 function renderProcQueues() {
   const tab = (id, name, count, mine) => `<button type="button" role="tab" class="proc-queue-tab ${procState.queue === id ? 'is-active' : ''}" aria-selected="${procState.queue === id}" data-proc-queue="${escapeHtml(id)}">${mine ? '<i title="Sua fila"></i>' : ''}${escapeHtml(name)}<span>${fmtCount(count)}</span></button>`;
@@ -53,7 +69,7 @@ function procCardHtml(item) {
   const status = item.status === 'finalizado' ? '' : '<span class="proc-badge">Em andamento</span>';
   const check = admin ? `<label class="proc-check" title="Selecionar"><input type="checkbox" data-select-attendance="${item.id}" ${selected ? 'checked' : ''}/></label>` : '';
   const module = item.sgd_module ? `<span class="proc-chip">${escapeHtml(item.sgd_module)}</span>` : '';
-  const queues = item.queues?.length ? `<span class="proc-queue-tag" title="Fila de quem atendeu">${item.queues.map(escapeHtml).join(' · ')}</span>` : '';
+  const queues = item.queues?.length ? `<span class="proc-queue-tag" title="Fila">${item.queues.map(escapeHtml).join(' · ')}</span>` : '';
   const question = item.sgd_question ? `<p class="proc-question">${escapeHtml(item.sgd_question)}</p>` : '';
   const actions = [
     item.can_open ? `<button type="button" class="btn btn-quiet btn-mini" data-open-attendance="${item.id}" title="Abre no Suporte IA Web, com áudios e transcrição">Abrir</button>` : '',
@@ -71,7 +87,7 @@ function renderProcedures() {
   const items = procState.items;
   $('procBulkBar').classList.toggle('hidden', !admin || !items.length);
   const current = procState.queue ? procState.groups.find((g) => g.id === procState.queue) : null;
-  $('procTotal').textContent = `${fmtCount(procState.total)} atendimento${procState.total === 1 ? '' : 's'}${procState.q ? ' encontrados' : ''}${current ? ` · ${current.name}` : ''}`;
+  $('procTotal').textContent = `${fmtCount(procState.total)} atendimento${procState.total === 1 ? '' : 's'}${procState.q || procState.module ? ' encontrados' : ''}${procState.module ? ` · ${escapeHtml(procState.module)}` : ''}${current ? ` · ${current.name}` : ''}`;
   const pages = procState.queue ? Math.max(1, Math.ceil(procState.total / procState.perPage)) : 1;
   $('procPager').classList.toggle('hidden', pages <= 1);
   $('procPageInfo').textContent = `Página ${procState.page} de ${pages}`;
@@ -79,11 +95,11 @@ function renderProcedures() {
   $('procNext').disabled = procState.page >= pages;
   const empty = (text) => `<div class="proc-empty">${text}</div>`;
   if (procState.queue) {
-    $('procGrid').innerHTML = items.length ? `<div class="proc-grid">${items.map(procCardHtml).join('')}</div>` : empty(procState.q ? 'Nenhum atendimento desta fila encontrado para essa pesquisa.' : 'Nenhum atendimento encerrado nesta fila ainda.');
+    $('procGrid').innerHTML = items.length ? `<div class="proc-grid">${items.map(procCardHtml).join('')}</div>` : empty(procState.q || procState.module ? 'Nenhum atendimento desta fila encontrado com esse filtro.' : 'Nenhum atendimento encerrado nesta fila ainda.');
   } else {
     const groups = procState.groups.filter((g) => g.total);
     $('procGrid').innerHTML = groups.length ? groups.map((g) => `<section class="proc-group"><div class="proc-group-head"><h3>${g.mine ? '<i title="Sua fila"></i>' : ''}${escapeHtml(g.name)}</h3><span class="source-count">${fmtCount(g.total)} atendimento${g.total === 1 ? '' : 's'}</span>${g.total > g.items.length ? `<button type="button" class="btn btn-quiet btn-mini" data-proc-queue="${escapeHtml(g.id)}">Ver todos ›</button>` : ''}</div><div class="proc-grid">${g.items.map(procCardHtml).join('')}</div></section>`).join('')
-      : empty(procState.q ? 'Nenhum atendimento encontrado para essa pesquisa.' : 'Nenhum atendimento encerrado ainda. Cada atendimento que alguém da equipe encerrar aparece aqui, na fila de quem atendeu.');
+      : empty(procState.q || procState.module ? 'Nenhum atendimento encontrado com esse filtro.' : 'Nenhum atendimento encerrado ainda. Cada atendimento que alguém da equipe encerrar aparece aqui, na fila do módulo atendido.');
   }
   updateProcBulk();
 }
@@ -96,7 +112,7 @@ function updateProcBulk() {
   $('procSelectAll').textContent = count && count === procState.items.length ? 'Limpar seleção' : 'Selecionar os visíveis';
   // "Excluir todos" apaga a base inteira: só aparece em "Todas", sem pesquisa.
   $('procDeleteAll').textContent = `Excluir todos (${fmtCount(procState.overall || 0)})`;
-  $('procDeleteAll').classList.toggle('hidden', !!procState.q || !!procState.queue);
+  $('procDeleteAll').classList.toggle('hidden', !!procState.q || !!procState.module || !!procState.queue);
   document.querySelectorAll('[data-select-attendance]').forEach((box) => box.closest('.proc-card').classList.toggle('is-selected', box.checked));
 }
 
@@ -206,6 +222,11 @@ $('procSearch').addEventListener('input', () => {
     procState.page = 1;
     loadProcedures();
   }, 350);
+});
+$('procModule').addEventListener('change', () => {
+  procState.module = $('procModule').value;
+  procState.page = 1;
+  loadProcedures();
 });
 $('procPrev').addEventListener('click', () => { if (procState.page > 1) { procState.page -= 1; loadProcedures(); } });
 $('procNext').addEventListener('click', () => { procState.page += 1; loadProcedures(); });

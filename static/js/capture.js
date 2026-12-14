@@ -327,6 +327,55 @@ function renderTranscript() {
   container.scrollTop = container.scrollHeight;
 }
 
+const SHORT_CAPTURE_SECONDS = 30;
+async function discardShortCapture(seconds) {
+  try {
+    await Promise.all(state.chunkers.map((chunker) => chunker.stop()));
+    await Promise.all(Object.values(state.liveTranscribers || {}).map((live) => live.stop()));
+  } catch (_) { /* o atendimento vai ser apagado de qualquer forma */ }
+  state.chunkers = [];
+  state.liveTranscribers = {};
+  try {
+    await api(`/api/attendances/${state.attendanceId}/discard`, { method: 'POST' });
+  } catch (error) {
+    toast(`Não foi possível descartar a gravação curta (${error.message}). Ela será salva normalmente.`, 'error');
+    return false;
+  }
+  state.attendanceId = null;
+  state.transcripts = []; state.interim = {}; state.pendingAudio = 0;
+  state.capturedFrames = []; state.analysis = null; state.articles = [];
+  renderTranscript();
+  Object.values(audioPlayers).forEach((player) => player.reset());
+  ['cliente', 'tecnico'].forEach((source) => updatePill(AUDIO_SOURCES[source].pill, 'INATIVO', false));
+  resetScreenThumb();
+  state.displayStream?.getTracks().forEach((track) => track.stop());
+  state.micStream?.getTracks().forEach((track) => track.stop());
+  state.displayStream = null; state.micStream = null;
+  $('screenVideo').srcObject = null;
+  $('screenVideo').classList.add('hidden');
+  $('screenPreview').querySelector('.preview-placeholder')?.classList.remove('hidden');
+  $('screenSourceLabel').textContent = 'Aguardando compartilhamento';
+  $('timer').textContent = fmtDuration(0);
+  setStatus('systemStatus', 'systemDot', 'INATIVO', false);
+  setStatus('micStatus', 'micDot', 'INATIVO', false);
+  setStatus('screenStatus', 'screenDot', 'INATIVA', false);
+  setStatus('recordStatus', 'recordDot', 'DESCARTADA', false);
+  $('analysisResult').innerHTML = '<div class="empty-state compact"><span>◌</span><b>Gravação descartada</b><small>Atendimentos com menos de 30 segundos não são salvos.</small></div>';
+  $('transcriptionStatus').textContent = 'Gravação curta descartada';
+  $('captureState').className = 'state-pill state-idle';
+  $('captureState').innerHTML = '<i></i> Gravação descartada';
+  $('aiState').className = 'state-pill state-idle';
+  $('aiState').innerHTML = '<i></i> Aguardando dados';
+  $('startBtn').disabled = false;
+  $('stopBtn').disabled = true;
+  $('analyzeBtn').disabled = true;
+  $('generateBtn').disabled = true;
+  setVideoOptionsLocked(false);
+  state.stopping = false;
+  refreshStatus();
+  toast(`Gravação de ${Math.round(seconds)} s descartada: atendimentos com menos de ${SHORT_CAPTURE_SECONDS} segundos não são salvos.`, '');
+  return true;
+}
 async function stopCapture() {
   if (state.stopping || !state.attendanceId) return;
   state.stopping = true;
@@ -348,6 +397,9 @@ async function stopCapture() {
   state.videoRecorder = null;
   // Fonte com medidor ao vivo mas sem gravação completa (navegador recusou): volta ao estado inicial.
   Object.values(audioPlayers).forEach((player) => { if (player.isLive()) { player.stopLive(); player.reset(); } });
+  // Gravação curta demais (clique sem querer, teste): é descartada e não vai
+  // para a Base de Procedimentos. Se o servidor recusar, encerra normalmente.
+  if (captureSeconds < SHORT_CAPTURE_SECONDS && await discardShortCapture(captureSeconds)) return;
   try {
     await Promise.all(state.chunkers.map((chunker) => chunker.stop()));
     state.chunkers = [];

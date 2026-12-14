@@ -3,7 +3,7 @@
 // ============================================================
 // Painel do Administrador
 // ============================================================
-Object.assign(state, { adminTab: 'users', adminUsers: [], adminQueues: [], adminProfiles: [], userFilter: 'all', adminTimer: null, editingUserId: null });
+Object.assign(state, { adminTab: 'users', adminUsers: [], adminQueues: [], adminModules: [], editingQueueModules: null, adminProfiles: [], userFilter: 'all', adminTimer: null, editingUserId: null });
 
 function stopAdminRefresh() {
   if (state.adminTimer) clearInterval(state.adminTimer);
@@ -163,6 +163,7 @@ async function loadAdminQueues() {
   try {
     const data = await api('/api/admin/queues');
     state.adminQueues = data.items;
+    state.adminModules = data.modules || [];
     renderQueues();
     renderQueueFilter();
     renderQueueChecks('newQueues', checkedQueues('newQueues'));
@@ -378,10 +379,83 @@ function renderQueues() {
   $('queuesList').innerHTML = state.adminQueues.map((q) => {
     const members = state.adminUsers.filter((u) => u.queues.some((x) => x.id === q.id));
     const names = members.map((u) => `<span class="queue-member ${u.online ? 'is-online' : ''}"><i></i>${escapeHtml(u.full_name || u.username)}</span>`).join('');
-    return `<div class="queue-row"><div class="queue-row-head"><b>${escapeHtml(q.name)}</b><span class="source-count">${q.member_count} participante${q.member_count === 1 ? '' : 's'}</span><span class="queue-actions"><button type="button" class="btn btn-quiet btn-mini" data-show-queue="${escapeHtml(q.id)}">Ver usuários</button><button type="button" class="btn btn-quiet btn-mini" data-rename-queue="${escapeHtml(q.id)}">Renomear</button><button type="button" class="btn btn-quiet btn-mini btn-danger-quiet" data-delete-queue="${escapeHtml(q.id)}">Excluir</button></span></div><div class="queue-members">${names || '<span class="muted">Ninguém nesta fila. Edite um usuário para incluí-lo.</span>'}</div></div>`;
+    const modules = (q.modules || []).map((m) => `<span class="queue-module">${escapeHtml(m)}</span>`).join('');
+    const editing = state.editingQueueModules === q.id;
+    return `<div class="queue-row"><div class="queue-row-head"><b>${escapeHtml(q.name)}</b><span class="source-count">${q.member_count} participante${q.member_count === 1 ? '' : 's'}</span><span class="queue-actions"><button type="button" class="btn btn-quiet btn-mini" data-edit-modules="${escapeHtml(q.id)}">Módulos</button><button type="button" class="btn btn-quiet btn-mini" data-show-queue="${escapeHtml(q.id)}">Ver usuários</button><button type="button" class="btn btn-quiet btn-mini" data-rename-queue="${escapeHtml(q.id)}">Renomear</button><button type="button" class="btn btn-quiet btn-mini btn-danger-quiet" data-delete-queue="${escapeHtml(q.id)}">Excluir</button></span></div><div class="queue-modules"><span class="queue-modules-label">Módulos:</span>${modules || '<span class="muted">nenhum — os atendimentos entram aqui pelas filas de quem atendeu</span>'}</div>${editing ? queueModulesEditor(q) : ''}<div class="queue-members">${names || '<span class="muted">Ninguém nesta fila. Edite um usuário para incluí-lo.</span>'}</div></div>`;
   }).join('');
 }
+// Editor dos módulos da fila: cada módulo fica em uma fila só, então os que
+// já estão em outra aparecem bloqueados com o nome dela.
+function queueModulesEditor(queue) {
+  const owner = {};
+  state.adminQueues.forEach((q) => (q.modules || []).forEach((m) => { owner[m.toLocaleLowerCase('pt-BR')] = q; }));
+  const all = [...new Set([...(state.adminModules || []), ...(queue.modules || [])])]
+    .sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const checks = all.map((m) => {
+    const other = owner[m.toLocaleLowerCase('pt-BR')];
+    const mine = other && other.id === queue.id;
+    const taken = other && !mine;
+    return `<label class="queue-module-check ${taken ? 'is-taken' : ''}" ${taken ? `title="Já está na fila ${escapeHtml(other.name)}"` : ''}><input type="checkbox" value="${escapeHtml(m)}" ${mine ? 'checked' : ''} ${taken ? 'disabled' : ''}/> ${escapeHtml(m)}${taken ? ` <small>(${escapeHtml(other.name)})</small>` : ''}</label>`;
+  }).join('');
+  return `<div class="queue-modules-editor" data-queue-editor="${escapeHtml(queue.id)}"><p class="muted">Marque os módulos atendidos por esta fila. Na Base de Procedimentos, os atendimentos desses módulos ficam só nela.</p><div class="queue-module-checks">${checks}</div><div class="queue-modules-actions"><input class="queue-module-new" maxlength="60" placeholder="Outro módulo (ex.: Onvio Messenger)" autocomplete="off"/><button type="button" class="btn btn-quiet btn-mini" data-add-module>Adicionar</button><span class="spacer"></span><button type="button" class="btn btn-quiet btn-mini" data-cancel-modules>Cancelar</button><button type="button" class="btn btn-primary btn-mini" data-save-modules="${escapeHtml(queue.id)}">Salvar módulos</button></div></div>`;
+}
+function addQueueModule(editor) {
+  const input = editor.querySelector('.queue-module-new');
+  const name = input.value.trim().replace(/\s+/g, ' ');
+  if (!name) return;
+  const exists = [...editor.querySelectorAll('.queue-module-check input')]
+    .find((box) => box.value.toLocaleLowerCase('pt-BR') === name.toLocaleLowerCase('pt-BR'));
+  if (exists) {
+    if (exists.disabled) toast(`"${exists.value}" já está em outra fila.`, 'error');
+    else exists.checked = true;
+  } else {
+    const label = document.createElement('label');
+    label.className = 'queue-module-check';
+    label.innerHTML = `<input type="checkbox" value="${escapeHtml(name)}" checked/> ${escapeHtml(name)}`;
+    editor.querySelector('.queue-module-checks').appendChild(label);
+  }
+  input.value = '';
+  input.focus();
+}
+$('queuesList').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && event.target.matches('.queue-module-new')) {
+    event.preventDefault();
+    addQueueModule(event.target.closest('[data-queue-editor]'));
+  }
+});
 $('queuesList').addEventListener('click', async (event) => {
+  const modulesBtn = event.target.closest('[data-edit-modules]');
+  if (modulesBtn) {
+    const id = modulesBtn.dataset.editModules;
+    state.editingQueueModules = state.editingQueueModules === id ? null : id;
+    renderQueues();
+    return;
+  }
+  if (event.target.closest('[data-cancel-modules]')) {
+    state.editingQueueModules = null;
+    renderQueues();
+    return;
+  }
+  if (event.target.closest('[data-add-module]')) {
+    addQueueModule(event.target.closest('[data-queue-editor]'));
+    return;
+  }
+  const saveBtn = event.target.closest('[data-save-modules]');
+  if (saveBtn) {
+    const editor = saveBtn.closest('[data-queue-editor]');
+    const modules = [...editor.querySelectorAll('.queue-module-check input:checked')].map((box) => box.value);
+    saveBtn.disabled = true;
+    try {
+      await api(`/api/admin/queues/${encodeURIComponent(saveBtn.dataset.saveModules)}/modules`, { method: 'PUT', body: { modules } });
+      state.editingQueueModules = null;
+      toast('Módulos da fila salvos.', 'success');
+      await loadAdminQueues();
+    } catch (error) {
+      toast(error.message, 'error');
+      saveBtn.disabled = false;
+    }
+    return;
+  }
   const showBtn = event.target.closest('[data-show-queue]');
   if (showBtn) {
     $('userQueueFilter').value = showBtn.dataset.showQueue;

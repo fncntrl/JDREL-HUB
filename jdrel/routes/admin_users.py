@@ -12,10 +12,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from jdrel.config import ALLOWED_EMAIL_DOMAIN, utc_now
 from jdrel.database import db, write_audit
 from jdrel.deps import require_admin
-from jdrel.schemas import ProfileInput, QueueInput, UserInput, UserUpdateInput
+from jdrel.schemas import ProfileInput, QueueInput, QueueModulesInput, UserInput, UserUpdateInput
 from jdrel.security import hash_password
 from jdrel.services.accounts import corporate_email_or_400
 from jdrel.services.presence import PRESENCE_TIMEOUT, presence_clear, presence_online
+from jdrel.services.modules import clean_module, known_modules
 
 router = APIRouter()
 
@@ -610,8 +611,61 @@ def list_queues(
             ORDER BY q.name COLLATE NOCASE
             """
         ).fetchall()
+        modules: dict[str, list[str]] = {}
+        for link in conn.execute("SELECT queue_id, module FROM queue_modules ORDER BY module COLLATE NOCASE"):
+            modules.setdefault(link["queue_id"], []).append(link["module"])
+        known = known_modules(conn)
 
-    return {"items": [dict(row) for row in rows]}
+    return {
+        "items": [{**dict(row), "modules": modules.get(row["id"], [])} for row in rows],
+        "modules": known,
+    }
+
+
+@router.put("/api/admin/queues/{queue_id}/modules")
+def set_queue_modules(
+    queue_id: str,
+    payload: QueueModulesInput,
+    admin: dict[str, str] = Depends(require_admin),
+):
+    """Módulos desta fila: na Base de Procedimentos, os atendimentos desses
+    módulos ficam nela. Um módulo fica em uma fila só."""
+    names: dict[str, str] = {}
+    for module in payload.modules:
+        module = clean_module(module)
+        if module:
+            names.setdefault(module.casefold(), module)
+
+    with db() as conn:
+        queue = conn.execute("SELECT name FROM queues WHERE id = ?", (queue_id,)).fetchone()
+        if not queue:
+            raise HTTPException(status_code=404, detail="Fila não encontrada.")
+
+        taken = [
+            f"{row['module']} (fila {row['name']})"
+            for row in conn.execute(
+                """
+                SELECT qm.module, q.name FROM queue_modules qm JOIN queues q ON q.id = qm.queue_id
+                WHERE qm.queue_id <> ?
+                """,
+                (queue_id,),
+            )
+            if row["module"].casefold() in names
+        ]
+        if taken:
+            raise HTTPException(
+                status_code=409,
+                detail="Estes módulos já estão em outra fila: " + ", ".join(taken) + ". Tire de lá primeiro.",
+            )
+
+        conn.execute("DELETE FROM queue_modules WHERE queue_id = ?", (queue_id,))
+        conn.executemany(
+            "INSERT INTO queue_modules(queue_id, module) VALUES (?, ?)",
+            [(queue_id, module) for module in names.values()],
+        )
+
+    write_audit(admin["id"], "queue_modules", detail=f"{queue['name']}: {', '.join(names.values()) or '(nenhum)'}")
+    return {"ok": True, "modules": sorted(names.values(), key=str.casefold)}
 
 
 @router.post("/api/admin/queues")

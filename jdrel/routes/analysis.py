@@ -17,6 +17,7 @@ from jdrel.schemas import AnalyzeInput, CentralLinksInput, GenerateInput, Valida
 from jdrel.services.central import CENTRAL_HOST, _attendance_links, _links_summary, _save_attendance_links, central_auto_search_enabled, central_candidates, central_codes, central_local_first_enabled, fetch_central_article, linked_central_docs, local_central_search, local_central_terms, search_and_store, upsert_central_doc
 from jdrel.services.gemini import _gemini_used_model, extract_json, gemini_call, gemini_model
 from jdrel.services.knowledge import knowledge_candidates, knowledge_count, knowledge_docs_by_ids
+from jdrel.services.modules import module_choices
 from jdrel.services.sgd import LENGTH_INSTRUCTIONS, save_generated_sgd, sgd_instructions
 from jdrel.services.transcription import transcribe_pending_with_gemini, transcript_as_text
 from jdrel.utils import attendance_dir, safe_json
@@ -191,7 +192,7 @@ são os artigos que você selecionou em artigos_relevantes com relevância
 de 0.6 ou mais (use o texto deles na lista de candidatos acima).
 
 --- REGRAS DO OBJETO "sgd" ---
-{sgd_instructions(LENGTH_INSTRUCTIONS["normal"])}
+{sgd_instructions(LENGTH_INSTRUCTIONS["normal"], module_choices())}
 --- FIM DAS REGRAS DO OBJETO "sgd" ---
 
 IMPORTANTE: responda com UM único JSON contendo as chaves da análise e a
@@ -433,7 +434,7 @@ async def generate_sgd(
 
     length_instruction = LENGTH_INSTRUCTIONS[payload.mode]
 
-    prompt = sgd_instructions(length_instruction) + f"""
+    prompt = sgd_instructions(length_instruction, module_choices()) + f"""
 TRANSCRIÇÃO:
 {transcript or '(sem transcrição automática)'}
 
