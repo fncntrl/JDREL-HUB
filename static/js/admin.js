@@ -20,7 +20,7 @@ function setAdminTab(tab) {
   document.querySelectorAll('.admin-tab').forEach((el) => el.classList.toggle('active', el.dataset.adminTab === tab));
   document.querySelectorAll('.admin-pane').forEach((el) => el.classList.toggle('hidden', el.dataset.adminPane !== tab));
   if (tab === 'integrations' || tab === 'knowledge') loadSettings();
-  if (tab === 'knowledge') loadCentralModules();
+  if (tab === 'knowledge') { loadCentralModules(); loadKnowledgePage(); }
 }
 document.querySelectorAll('.admin-tab').forEach((el) => el.addEventListener('click', () => setAdminTab(el.dataset.adminTab)));
 

@@ -64,10 +64,9 @@ function showApp() {
 
 function setViewTitle(view) {
   const titles = {
-    support: ['Suporte IA Web', 'Capture tela/áudio, gere registros padronizados SGD e acompanhe seu histórico'],
-    history: ['Histórico de atendimentos', 'Consulte atendimentos salvos e registros SGD anteriores'],
+    support: ['Suporte IA Web', 'Capture tela/áudio, gere registros padronizados SGD e consulte a base de procedimentos'],
     admin: ['Painel do Administrador', 'Usuários, status online, filas, integrações e base de procedimentos'],
-    knowledge: ['Base de Procedimentos', 'Consulte os artigos reais importados para o mecanismo de busca'],
+    knowledge: ['Base de Procedimentos', 'Histórico de toda a equipe: os atendimentos encerrados e seus registros SGD'],
     macros: ['Macros da Equipe', 'Modelos padronizados para acelerar respostas do suporte'],
     guide: ['Manual & Guia', 'Orientações de uso, captura e limitações técnicas'],
   };
@@ -80,14 +79,13 @@ function showView(view) {
     return;
   }
   state.view = view;
-  const sections = ['support', 'history', 'admin', 'knowledge', 'macros', 'guide'];
+  const sections = ['support', 'admin', 'knowledge', 'macros', 'guide'];
   sections.forEach((name) => $(name + 'View').classList.toggle('hidden', name !== view));
   setViewTitle(view);
   document.querySelectorAll('.nav-item').forEach((el) => el.classList.toggle('active', el.dataset.view === view));
   $('sidebar').classList.remove('open');
-  if (view === 'history') loadHistory();
   if (view === 'admin') openAdmin(); else stopAdminRefresh();
-  if (view === 'knowledge') loadKnowledgePage();
+  if (view === 'knowledge') loadProcedures();
 }
 
 async function refreshStatus() {
@@ -95,7 +93,7 @@ async function refreshStatus() {
     const data = await api('/api/status');
     $('geminiBadge').classList.toggle('ok', data.gemini_configured);
     $('geminiBadge').innerHTML = `<i></i> GEMINI · ${data.gemini_configured ? 'ATIVO' : 'não configurado'}`;
-    $('knowledgeCount').textContent = data.knowledge_count || 0;
+    $('knowledgeCount').textContent = data.procedures_count || 0;
     if (data.max_video_mb) { state.maxVideoMb = data.max_video_mb; updateVideoEstimate(); }
     $('settingsKnowledgeCount').textContent = `${data.knowledge_count || 0} artigos`;
   } catch (_) { /* status visual permanece em modo não configurado */ }

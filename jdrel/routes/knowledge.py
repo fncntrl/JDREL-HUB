@@ -14,7 +14,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from jdrel.config import utc_now
 from jdrel.database import db, write_audit
-from jdrel.deps import get_current_user, require_admin
+from jdrel.deps import require_admin
 from jdrel.http_client import get_http_client
 from jdrel.schemas import CentralLinksInput, KnowledgeArticleInput
 from jdrel.services.central import CENTRAL_FEATURED_MODULES, CENTRAL_HOST, CENTRAL_MODULES, central_codes, central_url, fetch_central_article, upsert_central_doc
@@ -288,9 +288,10 @@ def add_knowledge_article(
 
 @router.get("/api/knowledge/modules")
 def knowledge_modules(
-    user: dict[str, str] = Depends(get_current_user),
+    user: dict[str, str] = Depends(require_admin),
 ):
-    """Quantidade de artigos da base por módulo da Central."""
+    """Quantidade de artigos da base por módulo da Central (só no painel do
+    administrador; a IA continua consultando a base na análise)."""
     with db() as conn:
         rows = conn.execute(
             """
@@ -331,7 +332,7 @@ def list_public_knowledge(
     module_id: int | None = None,
     q: str = "",
     page: int = 1,
-    user: dict[str, str] = Depends(get_current_user),
+    user: dict[str, str] = Depends(require_admin),
 ):
     """Artigos da base, por módulo (0 = sem módulo) e/ou busca, paginados."""
     page = max(1, page)

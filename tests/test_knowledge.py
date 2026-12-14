@@ -76,8 +76,13 @@ def test_busca_local_fraca_quando_nada_confirma(base_exemplo):
     assert local_search_is_weak(found)
 
 
-def test_listagem_por_modulo_e_busca(base_exemplo, tech):
-    _, client = tech
+def test_listagem_por_modulo_e_busca(base_exemplo, tech, admin):
+    _, tech_client = tech
+    # Os artigos dos módulos aparecem só no painel do administrador.
+    assert tech_client.get("/api/knowledge/modules").status_code == 403
+    assert tech_client.get(f"/api/knowledge?module_id={MODULO_TESTE}").status_code == 403
+
+    client = admin
     modules = client.get("/api/knowledge/modules").json()
     assert any(item["module_id"] == MODULO_TESTE and item["count"] >= 1 for item in modules["items"])
 
@@ -89,7 +94,7 @@ def test_listagem_por_modulo_e_busca(base_exemplo, tech):
 
     assert client.get("/api/knowledge", params={"q": '"" *'}).status_code == 200
     # Importar módulos é só do administrador.
-    assert client.post(f"/api/admin/central/modules/{MODULO_TESTE}/import").status_code == 403
+    assert tech_client.post(f"/api/admin/central/modules/{MODULO_TESTE}/import").status_code == 403
 
 
 def _artigo_central(code, module_id):

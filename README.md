@@ -13,7 +13,7 @@ Primeira versão funcional (MVP) da plataforma descrita no briefing. O projeto c
 - Amostragem de até 12 quadros da tela por atendimento, salvamento no backend e análise visual pelo Gemini.
 - Análise contextual com separação entre evidência, ação observada, orientação falada e resultado não confirmado.
 - Geração de registro SGD, modos mais curto/mais didático, edição, cópia, salvamento do texto editado e validação assistida.
-- Histórico de atendimentos.
+- Base de Procedimentos: histórico de toda a equipe. Cada atendimento encerrado aparece para todos com o registro SGD (gravações e transcrição só para quem atendeu e para os administradores; excluir, só administradores). Os artigos da Central ficam no Painel do Administrador.
 - Administração de chaves/modelos e usuários; chaves armazenadas criptografadas no backend.
 - Importação de artigos TXT, Markdown ou JSON para uma base de conhecimento local e pesquisa por relevância lexical.
 

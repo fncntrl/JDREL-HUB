@@ -1,4 +1,8 @@
-"""Rotas de atendimentos: criar, encerrar, listar, excluir e salvar o SGD."""
+"""Rotas de atendimentos: criar, encerrar, listar, excluir e salvar o SGD.
+
+Também a Base de Procedimentos: o histórico de toda a equipe, em que cada
+atendimento encerrado aparece para todos (só o registro SGD; gravações e
+transcrição continuam só para o dono e o administrador)."""
 
 from __future__ import annotations
 
@@ -8,11 +12,11 @@ import sqlite3
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from jdrel.config import STORAGE_DIR, utc_now
 from jdrel.database import db, load_segments, write_audit
-from jdrel.deps import attendance_row, get_current_user
+from jdrel.deps import attendance_row, get_current_user, require_admin
 from jdrel.schemas import BulkDeleteInput, SgdSaveInput, SgdSummaryInput
 from jdrel.services.central import _attendance_links, _links_summary
 from jdrel.services.media import media_summary
@@ -161,9 +165,9 @@ def list_attendances(
 @router.delete("/api/attendances/{attendance_id}")
 def delete_attendance(
     attendance_id: str,
-    user: dict[str, str] = Depends(get_current_user),
+    user: dict[str, str] = Depends(require_admin),
 ):
-    # Técnico exclui os próprios atendimentos; administrador, qualquer um.
+    # Só o administrador exclui atendimentos (a base é de toda a equipe).
     row = attendance_row(attendance_id, user)
     _delete_attendances([row], user)
 
@@ -200,7 +204,7 @@ def _delete_attendances(rows: list[sqlite3.Row], user: dict[str, str]) -> None:
 @router.post("/api/attendances/bulk-delete")
 def bulk_delete_attendances(
     payload: BulkDeleteInput,
-    user: dict[str, str] = Depends(get_current_user),
+    user: dict[str, str] = Depends(require_admin),
 ):
     if not payload.all and not payload.ids:
         raise HTTPException(
@@ -208,9 +212,8 @@ def bulk_delete_attendances(
             detail="Selecione pelo menos um atendimento.",
         )
 
-    # Técnico só alcança os próprios atendimentos; administrador, os de todos.
-    scope = "" if user["role"] == "admin" else " AND user_id = ?"
-    scope_args: list[Any] = [] if user["role"] == "admin" else [user["id"]]
+    scope = ""
+    scope_args: list[Any] = []
 
     with db() as conn:
         if payload.all:
@@ -231,8 +234,8 @@ def bulk_delete_attendances(
                 raise HTTPException(
                     status_code=403,
                     detail=(
-                        "Algum dos atendimentos selecionados não existe mais "
-                        "ou não pertence a você. Atualize o histórico."
+                        "Algum dos atendimentos selecionados não existe mais. "
+                        "Atualize a lista."
                     ),
                 )
 
@@ -401,3 +404,139 @@ def save_sgd_summary(
         )
 
     return {"ok": True}
+
+
+# ---- Base de Procedimentos: histórico de toda a equipe ----
+
+PROCEDURES_PER_PAGE = 30
+
+# Nome de quem atendeu: o nome completo, senão o usuário; conta excluída
+# aparece marcada.
+_AUTHOR_SQL = """
+    CASE WHEN u.deleted_at IS NULL THEN COALESCE(NULLIF(u.full_name, ''), u.username)
+         ELSE COALESCE(NULLIF(u.full_name, ''), 'Usuário') || ' (excluído)'
+    END
+"""
+
+
+def _procedures_scope(user: dict[str, str]) -> tuple[str, list[Any]]:
+    """Encerrados aparecem para todos; em andamento, só para o dono e o admin."""
+    if user["role"] == "admin":
+        return "1 = 1", []
+    return "(a.status = 'finalizado' OR a.user_id = ?)", [user["id"]]
+
+
+def procedures_count(user: dict[str, str]) -> int:
+    where, args = _procedures_scope(user)
+    with db() as conn:
+        return conn.execute(
+            f"SELECT COUNT(*) FROM attendances a WHERE {where}", args
+        ).fetchone()[0]
+
+
+def _like(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+@router.get("/api/procedures")
+def list_procedures(
+    q: str = Query("", max_length=200),
+    page: int = Query(1, ge=1, le=100000),
+    user: dict[str, str] = Depends(get_current_user),
+):
+    where, args = _procedures_scope(user)
+    term = q.strip()
+
+    if term:
+        fields = [
+            "a.sgd_text", "a.sgd_module", "a.sgd_subject", "a.sgd_question",
+            "u.full_name", "u.username",
+        ]
+        where += " AND (" + " OR ".join(
+            f"COALESCE({field}, '') LIKE ? ESCAPE '\\'" for field in fields
+        ) + ")"
+        args = [*args, *([_like(term)] * len(fields))]
+
+    with db() as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM attendances a JOIN users u ON a.user_id = u.id WHERE {where}",
+            args,
+        ).fetchone()[0]
+
+        rows = conn.execute(
+            f"""
+            SELECT
+                a.id, a.user_id, a.started_at, a.ended_at, a.duration_seconds, a.status,
+                COALESCE(a.sgd_module, '') AS sgd_module,
+                COALESCE(a.sgd_subject, '') AS sgd_subject,
+                COALESCE(a.sgd_question, '') AS sgd_question,
+                COALESCE(a.sgd_text, '') <> '' AS has_sgd,
+                {_AUTHOR_SQL} AS author
+            FROM attendances a
+            JOIN users u ON a.user_id = u.id
+            WHERE {where}
+            ORDER BY a.created_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*args, PROCEDURES_PER_PAGE, (page - 1) * PROCEDURES_PER_PAGE],
+        ).fetchall()
+
+    is_admin = user["role"] == "admin"
+    items = []
+    for row in rows:
+        item = dict(row)
+        mine = item.pop("user_id") == user["id"]
+        item["has_sgd"] = bool(item["has_sgd"])
+        item["mine"] = mine
+        # Abrir completo (gravações e transcrição): só o dono e o admin.
+        item["can_open"] = mine or is_admin
+        items.append(item)
+
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": PROCEDURES_PER_PAGE,
+        "can_delete": is_admin,
+    }
+
+
+@router.get("/api/procedures/{attendance_id}")
+def get_procedure(
+    attendance_id: str,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    """O registro SGD de um atendimento encerrado, para qualquer pessoa da
+    equipe. Sem gravações, transcrição, anotações nem análise."""
+    with db() as conn:
+        row = conn.execute(
+            f"""
+            SELECT a.*, {_AUTHOR_SQL} AS author
+            FROM attendances a JOIN users u ON a.user_id = u.id
+            WHERE a.id = ?
+            """,
+            (attendance_id,),
+        ).fetchone()
+
+    if not row:
+        raise HTTPException(status_code=404, detail="Atendimento não encontrado.")
+
+    mine = row["user_id"] == user["id"]
+    if row["status"] != "finalizado" and not mine and user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Você não tem acesso a este atendimento.")
+
+    return {
+        "id": row["id"],
+        "author": row["author"],
+        "started_at": row["started_at"],
+        "ended_at": row["ended_at"],
+        "duration_seconds": row["duration_seconds"],
+        "status": row["status"],
+        "sgd_text": row["sgd_text"] or "",
+        "sgd_module": row["sgd_module"] or "",
+        "sgd_subject": row["sgd_subject"] or "",
+        "sgd_question": row["sgd_question"] or "",
+        "mine": mine,
+        "can_open": mine or user["role"] == "admin",
+    }

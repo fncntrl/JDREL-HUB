@@ -356,6 +356,7 @@ async function stopCapture() {
     state.liveTranscribers = {};
     await saveCapturedFrames();
     await api(`/api/attendances/${state.attendanceId}/finish`, { method: 'POST' });
+    refreshStatus(); // o atendimento entrou na Base de Procedimentos
   } catch (error) { toast(`Ocorreu um erro ao finalizar: ${error.message}`, 'error'); }
   // Transcreve o restante já ao encerrar, em paralelo com o envio das prévias.
   const finalTranscription = transcribePending({ final: true });

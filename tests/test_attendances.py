@@ -157,8 +157,12 @@ def test_excluir_em_lote(admin, attendance, tech):
     keep = attendance()
     mine = [attendance(client=tech_client) for _ in range(3)]
 
-    # O técnico apaga "todos" os dele, menos o que está gravando: o do admin fica.
-    response = tech_client.post("/api/attendances/bulk-delete", json={"all": True, "exclude_ids": [mine[0]]})
+    # Excluir é só do administrador, nem os próprios o técnico apaga.
+    assert tech_client.post("/api/attendances/bulk-delete", json={"ids": mine}).status_code == 403
+    assert tech_client.delete(f"/api/attendances/{mine[1]}").status_code == 403
+
+    # O administrador apaga os selecionados, menos o que está sendo gravado.
+    response = admin.post("/api/attendances/bulk-delete", json={"ids": mine, "exclude_ids": [mine[0]]})
     assert response.json()["deleted"] == 2
     assert tech_client.get(f"/api/attendances/{mine[0]}").status_code == 200
     assert admin.get(f"/api/attendances/{keep}").status_code == 200

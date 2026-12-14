@@ -19,7 +19,6 @@ async function loadSettings() {
     $('centralAutoSearch').checked = data.central_auto_search !== false;
     $('centralLocalFirst').checked = data.central_local_first !== false;
     $('settingsKnowledgeCount').textContent = `${data.knowledge_count} artigos`;
-    $('knowledgeCount').textContent = data.knowledge_count;
   } catch (error) { toast(error.message, 'error'); }
 }
 $('settingsForm').addEventListener('submit', async (event) => {
