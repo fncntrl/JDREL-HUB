@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from jdrel.config import ALLOWED_EMAIL_DOMAIN, APP_ENV, SESSION_HOURS, log, utc_now
 from jdrel.database import db, purge_stale_registrations, write_audit
-from jdrel.deps import client_ip, client_ip_diagnostic, get_current_user
+from jdrel.deps import client_ip, get_current_user
 from jdrel.schemas import (
     ConfirmEmailInput,
     ForgotPasswordInput,
@@ -257,7 +257,6 @@ def login(payload: LoginInput, request: Request):
 
     ip = client_ip(request)
     # DIAGNÓSTICO TEMPORÁRIO (auditoria, M3): remover depois de confirmar o IP real.
-    log.info("DIAGNOSTICO-IP login: %s", client_ip_diagnostic(request))
     keys = _login_keys(request, identifier)
     blocked = _login_blocked(keys)
     user_key = keys[-1][0]

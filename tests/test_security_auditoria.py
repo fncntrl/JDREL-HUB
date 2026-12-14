@@ -20,7 +20,7 @@ def _login(username, password, ip):
     return TestClient(app).post(
         "/api/login",
         json={"username": username, "password": password},
-        headers={"X-Forwarded-For": ip},
+        headers={"X-Real-IP": ip, "X-Forwarded-For": f"{ip}, 100.64.0.2"},
     )
 
 
@@ -82,19 +82,21 @@ def test_ip_conhecido_fica_guardado_so_como_hash(admin, make_user):
 
 
 # ------------------------------------------------------------
-# M3: diagnóstico do IP real (temporário), sem expor o IP completo
+# M3: IP real atrás do proxy do Railway (X-Real-IP)
 # ------------------------------------------------------------
-def test_diagnostico_do_ip_mascara_os_enderecos(caplog):
-    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
-        TestClient(app).post(
-            "/api/login",
-            json={"username": "ninguem@jdrel.com.br", "password": "x" * 12},
-            headers={"X-Forwarded-For": "203.0.113.45, 198.51.100.23", "X-Real-IP": "198.51.100.23"},
-        )
-    line = next(r.getMessage() for r in caplog.records if "DIAGNOSTICO-IP" in r.getMessage())
-    assert "xff=2" in line and "x-real-ip igual ao último" in line
-    assert "203.0.x.x" in line and "203.0.113.45" not in line and "198.51.100.23" not in line
-    assert "ninguem" not in line
+def test_ip_do_cliente_vem_do_x_real_ip():
+    from starlette.requests import Request
+    from jdrel.deps import client_ip
+
+    def req(headers, client=("10.0.0.9", 1234)):
+        raw = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+        return Request({"type": "http", "headers": raw, "client": client})
+
+    railway = {"X-Real-IP": "187.0.2.10", "X-Forwarded-For": "187.0.2.10, 46.151.0.1"}
+    assert client_ip(req(railway)) == "187.0.2.10"
+    # Sem proxy (site local): vale a conexão; o X-Forwarded-For não é usado.
+    assert client_ip(req({"X-Forwarded-For": "9.9.9.9"})) == "10.0.0.9"
+    assert client_ip(req({}, client=None)) == "?"
 
 
 # ------------------------------------------------------------

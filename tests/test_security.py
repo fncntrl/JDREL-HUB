@@ -28,12 +28,12 @@ from conftest import ADMIN, PASSWORD, ROOT, new_client
 
 
 def _login(username, password, ip):
-    """Login vindo de um IP (o proxy do Railway acrescenta o IP real no fim do
-    X-Forwarded-For; o começo da lista é o que o navegador mandou)."""
+    """Login vindo de um IP, como o proxy do Railway entrega: X-Real-IP com o
+    IP do cliente e X-Forwarded-For = [cliente, proxy interno]."""
     return TestClient(app).post(
         "/api/login",
         json={"username": username, "password": password},
-        headers={"X-Forwarded-For": f"{uuid.uuid4().hex[:6]}, {ip}"},
+        headers={"X-Real-IP": ip, "X-Forwarded-For": f"{ip}, 100.64.0.2"},
     )
 
 
@@ -41,11 +41,26 @@ def _login(username, password, ip):
 # M1: IP falsificável pelo X-Forwarded-For
 # ------------------------------------------------------------
 def test_inventar_ip_no_x_forwarded_for_nao_burla_o_limite(admin):
-    """Cada tentativa manda um IP inventado diferente no começo da lista;
-    vale o último (o do proxy), então o limite continua contando."""
+    """Cada tentativa manda um X-Forwarded-For inventado diferente; vale o
+    X-Real-IP (gravado pelo proxy), então o limite continua contando."""
     for _ in range(8):
-        assert _login("alvo_m1", "x" * 12, "203.0.113.7").status_code == 401
+        response = TestClient(app).post(
+            "/api/login",
+            json={"username": "alvo_m1", "password": "x" * 12},
+            headers={"X-Real-IP": "203.0.113.7", "X-Forwarded-For": f"10.{uuid.uuid4().int % 250}.0.1, 100.64.0.2"},
+        )
+        assert response.status_code == 401
     assert _login("alvo_m1", "x" * 12, "203.0.113.7").status_code == 429
+
+
+def test_proxy_igual_para_todos_nao_mistura_os_usuarios(admin):
+    """O último endereço do X-Forwarded-For é o proxy do Railway, o mesmo para
+    todo mundo: os erros de um IP não podem bloquear quem está em outro."""
+    for index in range(30):
+        assert _login(f"m1_{index}@jdrel.com.br", "x" * 12, "198.51.100.77").status_code == 401
+    assert _login("m1_x@jdrel.com.br", "x" * 12, "198.51.100.77").status_code == 429
+    # Outra pessoa, atrás do mesmo proxy, ainda consegue tentar.
+    assert _login(ADMIN["username"], ADMIN["password"], "192.0.2.55").status_code == 200
 
 
 # ------------------------------------------------------------
