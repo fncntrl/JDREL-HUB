@@ -32,8 +32,14 @@ LENGTH_INSTRUCTIONS = {
 
 
 # Problema principal → módulo, quando o nome do assunto não deixa claro.
-# (Na Central, o Agente de Comunicação fica em Utilitários.)
-MODULE_HINTS = "Agente de Comunicação (instalar, atualizar, parado, não inicia) → Utilitários"
+# (Na Central, o Agente de Comunicação fica em Utilitários; o OnBalance não
+# tem módulo próprio, os artigos dele ficam em Geral e Importação Padrão, mas
+# aqui ele tem módulo e fila próprios: SUtecnicaOnb.)
+MODULE_HINTS = (
+    "Agente de Comunicação (instalar, atualizar, parado, não inicia) → Utilitários; "
+    "OnBalance (integração com a Domínio, importação de notas ou contas pelo "
+    "OnBalance) → OnBalance, mesmo que o artigo da Central seja de outro módulo"
+)
 
 # O módulo decide a fila na Base de Procedimentos: tem que ser o do motivo do
 # contato, não o do último assunto da conversa (caso real: Agente de
