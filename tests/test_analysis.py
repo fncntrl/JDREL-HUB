@@ -95,3 +95,16 @@ def test_tamanho_do_registro_entra_nas_regras():
 
     for mode, text in LENGTH_INSTRUCTIONS.items():
         assert text in sgd_instructions(text), mode
+
+
+def test_modulo_e_assunto_pelo_problema_principal():
+    """Caso real: Agente de Comunicação parado (resolvido) e depois uma
+    dúvida de Folha. Foi para a fila de Folha; tinha que ir para SUtecnica."""
+    from jdrel.services.sgd import sgd_instructions
+
+    for modules in (None, ["Utilitários", "Folha"]):
+        rules = sgd_instructions("normal", modules)
+        assert "PROBLEMA PRINCIPAL" in rules
+        assert "NÃO mudam o módulo" in rules
+        assert "Agente de Comunicação" in rules and "Utilitários" in rules
+        assert "problema principal (o mesmo do 'modulo')" in rules

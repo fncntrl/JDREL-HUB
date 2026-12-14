@@ -169,6 +169,9 @@ observacoes_de_confianca (array),
 artigos_relevantes (array de objetos com id, justificativa e relevancia de 0 a 1).
 
 REGRAS:
+- 'problema' e 'modulo' são do PROBLEMA PRINCIPAL: o motivo do contato,
+  normalmente o primeiro problema que o cliente relatou. Assuntos que
+  surgiram depois, com o principal já resolvido, entram nas outras chaves.
 - Não invente telas, cliques, alterações, mensagens de erro ou resultados.
 - Diferencie claramente o que foi dito do que é visível nas imagens.
 - As imagens são quadros amostrados, não um vídeo contínuo.

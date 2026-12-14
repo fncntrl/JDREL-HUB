@@ -65,7 +65,10 @@ def test_em_andamento_so_para_o_dono_e_o_admin(admin, attendance, make_user):
     assert tech_b.get(f"/api/procedures/{attendance_id}").status_code == 403
 
     mine = next(i for i in _ids(tech_a)["items"] if i["id"] == attendance_id)
-    assert mine["mine"] and mine["can_open"] and mine["status"] != "finalizado"
+    assert mine["mine"] and mine["status"] != "finalizado"
+    # Abrir o atendimento completo é só do administrador, nem o dono abre.
+    assert not mine["can_open"]
+    assert tech_a.get(f"/api/attendances/{attendance_id}").status_code == 403
     from_admin = next(i for i in _ids(admin)["items"] if i["id"] == attendance_id)
     assert from_admin["can_open"]
 
@@ -115,7 +118,7 @@ def test_tela_sem_historico_e_artigos_so_no_admin():
     assert 'id="kbModules"' in admin_pane
 
 
-def test_gravacao_da_tela_para_a_equipe(attendance, make_user):
+def test_gravacao_da_tela_para_a_equipe(admin, attendance, make_user):
     _, tech_a = make_user()
     _, tech_b = make_user()
     attendance_id = attendance(client=tech_a)
@@ -150,9 +153,11 @@ def test_gravacao_da_tela_para_a_equipe(attendance, make_user):
     thumb = tech_b.get(f"/api/procedures/{attendance_id}/thumb")
     assert thumb.status_code == 200 and thumb.headers["content-type"] == "image/png"
 
-    # O áudio continua só do dono (e do admin).
+    # O áudio não é da equipe.
     assert tech_b.get(f"/api/attendances/{attendance_id}/media/audio_cliente").status_code == 403
-    assert tech_a.get(f"/api/attendances/{attendance_id}/media/audio_cliente").status_code == 200
+    # Áudio completo: só o administrador (nem quem atendeu).
+    assert tech_a.get(f"/api/attendances/{attendance_id}/media/audio_cliente").status_code == 403
+    assert admin.get(f"/api/attendances/{attendance_id}/media/audio_cliente").status_code == 200
 
 
 def test_sem_gravacao_da_tela(attendance, make_user):
@@ -202,7 +207,7 @@ def test_agrupado_pela_fila_de_quem_atendeu(admin, attendance, make_user):
     assert all(g["total"] == 0 for g in vazio["groups"])
 
 
-def test_avisa_quando_a_ia_ainda_esta_gerando(attendance, make_user):
+def test_avisa_quando_a_ia_ainda_esta_gerando(admin, attendance, make_user):
     """Página recarregada no meio da geração: a tela sabe que a IA ainda
     trabalha e espera, em vez de mostrar "sem registro"."""
     from jdrel.services.ai_jobs import ai_job
@@ -213,10 +218,10 @@ def test_avisa_quando_a_ia_ainda_esta_gerando(attendance, make_user):
     assert tech.post(f"/api/attendances/{attendance_id}/finish", json={}).status_code == 200
 
     with ai_job(attendance_id):
-        assert tech.get(f"/api/attendances/{attendance_id}").json()["ai_running"] is True
+        assert admin.get(f"/api/attendances/{attendance_id}").json()["ai_running"] is True
         assert colega.get(f"/api/procedures/{attendance_id}").json()["ai_running"] is True
         item = next(i for i in _ids(colega)["items"] if i["id"] == attendance_id)
         assert item["ai_running"] is True
 
-    assert tech.get(f"/api/attendances/{attendance_id}").json()["ai_running"] is False
+    assert admin.get(f"/api/attendances/{attendance_id}").json()["ai_running"] is False
     assert colega.get(f"/api/procedures/{attendance_id}").json()["ai_running"] is False

@@ -31,16 +31,33 @@ LENGTH_INSTRUCTIONS = {
 }
 
 
+# Problema principal → módulo, quando o nome do assunto não deixa claro.
+# (Na Central, o Agente de Comunicação fica em Utilitários.)
+MODULE_HINTS = "Agente de Comunicação (instalar, atualizar, parado, não inicia) → Utilitários"
+
+# O módulo decide a fila na Base de Procedimentos: tem que ser o do motivo do
+# contato, não o do último assunto da conversa (caso real: Agente de
+# Comunicação parado, resolvido, e depois uma dúvida de Folha → foi para Folha).
+_MAIN_PROBLEM = """  Escolha pelo PROBLEMA PRINCIPAL: o motivo do contato, normalmente o
+  primeiro problema que o cliente relatou. Assuntos que surgiram depois,
+  com o principal já resolvido, NÃO mudam o módulo (eles podem aparecer
+  no 'registro')."""
+
+
 def _module_rule(modules: list[str] | None) -> str:
     if not modules:
-        return """- 'modulo': nome curto do sistema/módulo tratado (ex.: Onvio, Folha,
+        return f"""- 'modulo': nome curto do sistema/módulo tratado (ex.: Onvio, Folha,
   Escrita Fiscal, Contábil, Backup em Nuvem). Use 'Geral' só se não for
-  possível identificar."""
-    return f"""- 'modulo': o sistema/módulo tratado. Escolha UM destes nomes, escrito
-  exatamente assim: {", ".join(modules)}.
+  possível identificar.
+{_MAIN_PROBLEM}
+  Referência: {MODULE_HINTS}."""
+    return f"""- 'modulo': o sistema/módulo do problema principal. Escolha UM destes
+  nomes, escrito exatamente assim: {", ".join(modules)}.
   A Base de Procedimentos usa esse nome para filtrar e para pôr o
   atendimento na fila certa. Se nenhum servir, use um nome curto e claro.
-  Use 'Geral' só se não for possível identificar."""
+  Use 'Geral' só se não for possível identificar.
+{_MAIN_PROBLEM}
+  Referência: {MODULE_HINTS}."""
 
 
 def sgd_instructions(length_instruction: str, modules: list[str] | None = None) -> str:
@@ -53,7 +70,8 @@ Retorne SOMENTE JSON com as chaves 'modulo', 'assunto', 'duvida' e 'registro':
 {_module_rule(modules)}
 - 'assunto': "<Módulo> - <dúvida resumida>", em uma linha de até 120
   caracteres, no estilo de título (ex.: "Onvio - Como preencher a
-  planilha padrão de cadastro de usuários de cliente?").
+  planilha padrão de cadastro de usuários de cliente?"). Resuma o
+  problema principal (o mesmo do 'modulo').
 - 'duvida': a dúvida do cliente escrita em primeira pessoa, como o próprio
   cliente falaria, em 1 ou 2 frases (ex.: "Preciso de ajuda para preencher
   a planilha padrão de cadastro de usuários de cliente."). Sem nomes ou
