@@ -1,4 +1,4 @@
-/* Histórico: ações, filtro por fila e exclusão em lote. */
+/* Base de Procedimentos (histórico da equipe): ações, registro e exclusão em lote. */
 
 /* Histórico: ações e filtro por fila */
 .history-actions{display:flex;gap:6px;justify-content:flex-end}
@@ -13,3 +13,15 @@
 .history-check{display:flex;align-items:center;justify-content:center;cursor:pointer}
 .history-check input{accent-color:var(--orange);width:14px;height:14px;margin:0;cursor:pointer}
 .history-row.is-selected{background:#2c1c0d55}
+
+/* Base de Procedimentos: histórico da equipe */
+#knowledgeView .history-row{grid-template-columns:.9fr 1fr 1.8fr .6fr auto;min-width:760px}
+#knowledgeView .history-row.proc-admin{grid-template-columns:22px .9fr 1fr 1.8fr .6fr auto}
+.proc-topic{overflow:hidden;text-overflow:ellipsis}
+.proc-badge{display:inline-block;margin-left:6px;padding:2px 6px;border-radius:5px;background:#392716;color:#fba85a;font-size:8px;font-weight:700}
+.proc-detail{border-top:1px dashed #272d4b;padding:10px 12px 14px;background:#151a2b;min-width:760px}
+.proc-field small{color:#8087a7;font-size:8px;font-weight:700;letter-spacing:.04em}
+.proc-field p{margin:3px 0 10px}
+.proc-sgd{white-space:pre-wrap;word-break:break-word;font:inherit;font-size:10px;line-height:1.6;color:#dbdeeb;background:#10131f;border:1px solid #272d4b;border-radius:8px;padding:10px 12px;margin:0;max-height:420px;overflow:auto}
+.proc-detail-actions{display:flex;justify-content:flex-end;margin-top:8px}
+.kb-admin-browser{margin-bottom:18px}

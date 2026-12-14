@@ -19,6 +19,7 @@ from jdrel.services.central import central_auto_search_enabled
 from jdrel.services.mailer import MailError, disconnect_gmail, gmail_connected, gmail_sender, mail_configured, send_mail, smtp_settings
 from jdrel.services.gemini import gemini_model
 from jdrel.services.knowledge import knowledge_count
+from jdrel.routes.attendances import procedures_count
 from jdrel.settings_store import effective_setting, setting_get, setting_set, setting_source
 
 router = APIRouter()
@@ -383,5 +384,7 @@ def integration_status(
             )
         ),
         "knowledge_count": knowledge_count(),
+        # Atendimentos visíveis na Base de Procedimentos para este usuário.
+        "procedures_count": procedures_count(user),
         "max_video_mb": MAX_VIDEO_MB,
     }
