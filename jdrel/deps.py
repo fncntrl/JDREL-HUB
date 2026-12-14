@@ -17,45 +17,18 @@ from jdrel.database import db
 def client_ip(request: Request) -> str:
     """IP de quem fez a requisição, para os limites de tentativas.
 
-    Atrás do proxy do Railway, vale o ÚLTIMO endereço do X-Forwarded-For:
-    é o que o próprio proxy acrescenta. Os anteriores vêm do navegador e
-    podem ser inventados (o uvicorn com --forwarded-allow-ips='*' usa o
-    primeiro, por isso não dá para confiar em request.client.host)."""
-    forwarded = ",".join(request.headers.getlist("x-forwarded-for"))
-    last = forwarded.split(",")[-1].strip()
+    O proxy do Railway descarta o X-Forwarded-For e o X-Real-IP que o
+    navegador manda e grava os seus: o X-Real-IP é o IP do cliente, e o
+    X-Forwarded-For chega como [cliente, proxy interno] (conferido em
+    produção em 14/12/2026). Por isso vale o X-Real-IP; o último endereço
+    do X-Forwarded-For é o do próprio proxy, igual para todo mundo. Sem o
+    X-Real-IP (site local, sem proxy), vale a conexão."""
+    real = (request.headers.get("x-real-ip") or "").strip()
 
-    if last:
-        return last[:64]
+    if real:
+        return real[:64]
 
     return request.client.host if request.client else "?"
-
-
-def _mask_ip(ip: str) -> str:
-    """Só o começo do IP (ex.: 203.0.x.x): suficiente para o diagnóstico."""
-    if ":" in ip:
-        return ":".join(ip.split(":")[:2]) + ":…"
-    parts = ip.split(".")
-    return ".".join(parts[:2] + ["x", "x"]) if len(parts) == 4 else "?"
-
-
-def client_ip_diagnostic(request: Request) -> str:
-    """DIAGNÓSTICO TEMPORÁRIO (auditoria, M3): como o proxy do Railway entrega
-    o IP do cliente. Mostra a estrutura dos cabeçalhos, com IPs mascarados,
-    para confirmar qual campo traz o IP real. Remover depois de confirmado."""
-    forwarded = [part.strip() for part in ",".join(request.headers.getlist("x-forwarded-for")).split(",") if part.strip()]
-    real = (request.headers.get("x-real-ip") or "").strip()
-    if not real:
-        real_pos = "ausente"
-    elif forwarded and real == forwarded[-1]:
-        real_pos = "igual ao último"
-    elif forwarded and real == forwarded[0]:
-        real_pos = "igual ao primeiro"
-    else:
-        real_pos = "diferente de todos"
-    return (
-        f"xff={len(forwarded)} endereço(s) [{', '.join(_mask_ip(p) for p in forwarded)}]; "
-        f"x-real-ip {real_pos}; conexão={_mask_ip(request.client.host if request.client else '?')}"
-    )
 
 
 AI_CALLS_PER_WINDOW = 40
