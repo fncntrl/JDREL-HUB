@@ -5,16 +5,45 @@
 // ============================================================
 Object.assign(state, { adminTab: 'users', adminUsers: [], adminQueues: [], adminModules: [], editingQueueModules: null, adminProfiles: [], userFilter: 'all', adminTimer: null, editingUserId: null });
 
+// Atualização automática (quem está online): a cada 15 s enquanto o painel
+// está aberto e à vista, mesmo que o admin só esteja olhando. Para só depois
+// de 1 hora sem nenhum uso (painel esquecido aberto, para o servidor poder
+// dormir); qualquer clique, tecla ou movimento do mouse retoma na hora.
+const ADMIN_REFRESH_MS = 15000;
+const ADMIN_WATCH_MS = 60 * 60 * 1000;
+function adminWatching() {
+  return Boolean(state.adminTimer) && document.visibilityState === 'visible'
+    && Date.now() - presence.lastActivity < ADMIN_WATCH_MS;
+}
 function stopAdminRefresh() {
   if (state.adminTimer) clearInterval(state.adminTimer);
   state.adminTimer = null;
+  state.adminPaused = false;
+}
+function adminRefreshTick() {
+  if (adminWatching()) loadAdminUsers(true);
+  else if (document.visibilityState === 'visible' && !state.adminPaused) {
+    state.adminPaused = true;
+    $('usersUpdated').textContent = 'Atualização automática pausada (painel sem uso há 1 hora) · mexa no mouse para retomar';
+  }
+}
+function resumeAdminRefresh() {
+  if (!state.adminTimer) return;
+  // Voltou para o painel (aba à vista de novo ou depois de pausado): atualiza já.
+  if (state.adminPaused || Date.now() - (state.adminLoadedAt || 0) > ADMIN_REFRESH_MS) {
+    state.adminPaused = false;
+    loadAdminUsers(true);
+  }
 }
 function openAdmin() {
   setAdminTab(state.adminTab || 'users');
   loadAdminData();
   stopAdminRefresh();
-  state.adminTimer = setInterval(() => { if (document.visibilityState === 'visible' && presenceActive()) loadAdminUsers(true); }, 15000);
+  state.adminTimer = setInterval(adminRefreshTick, ADMIN_REFRESH_MS);
 }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') resumeAdminRefresh(); });
+['pointerdown', 'keydown'].forEach((type) => document.addEventListener(type, () => { if (state.adminPaused) resumeAdminRefresh(); }, { passive: true, capture: true }));
+document.addEventListener('pointermove', () => { if (state.adminPaused) resumeAdminRefresh(); }, { passive: true });
 function setAdminTab(tab) {
   state.adminTab = tab;
   document.querySelectorAll('.admin-tab').forEach((el) => el.classList.toggle('active', el.dataset.adminTab === tab));
@@ -153,10 +182,12 @@ async function loadAdminUsers(silent = false) {
     state.adminUsers = data.items;
     renderAdminStats();
     renderUsersTable();
-    renderQueues();
+    // Não redesenha as filas com o editor de módulos aberto (perderia as marcações).
+    if (!state.editingQueueModules) renderQueues();
     renderProfiles();
     setNavOnline(data.online_count);
-    $('usersUpdated').textContent = `Atualizado às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+    state.adminLoadedAt = Date.now();
+    if (!state.adminPaused) $('usersUpdated').textContent = `Atualizado às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
   } catch (error) { if (!silent) toast(error.message, 'error'); }
 }
 async function loadAdminQueues() {

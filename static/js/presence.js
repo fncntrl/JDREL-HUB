@@ -25,7 +25,9 @@ function sendPresence(online = true) {
 }
 function presenceActive() {
   const recording = Boolean(state.displayStream || state.stopping);
-  return recording || Date.now() - presence.lastActivity < PRESENCE_IDLE_MS;
+  // Admin olhando o painel conta como uso (o painel se atualiza sozinho).
+  const watchingAdmin = typeof adminWatching === 'function' && adminWatching();
+  return recording || watchingAdmin || Date.now() - presence.lastActivity < PRESENCE_IDLE_MS;
 }
 function presenceTick() {
   if (presenceActive()) {
