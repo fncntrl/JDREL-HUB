@@ -22,3 +22,16 @@
 .guide-tutorial{margin:4px 0 14px}
 .onboard-required{font-size:12.5px!important;font-weight:600;color:#ffb36b!important}
 .onboard-required.is-ok{color:#5ddbab!important}
+
+.onboard-beta{margin:14px 0 10px;padding:12px 14px;border:1px solid #5c3918;background:#2a1d10;border-radius:9px;text-align:left}
+.onboard-beta b{color:#fba554}
+.onboard-beta p{margin:6px 0 0}
+.onboard-beta-note{font-size:12px;opacity:.75}
+
+.guide-beta{margin:10px 0 14px;padding:12px 14px;border:1px solid #5c3918;background:#2a1d10;border-radius:9px}
+.guide-beta b{color:#fba554}
+.guide-beta p{margin:6px 0 0}
+.guide-card h3{margin:20px 0 8px;font-size:15px}
+.guide-card ol,.guide-card ul{margin:0;padding-left:20px;color:#c5cad4;font-size:13px;line-height:1.7}
+.guide-card li{margin:6px 0}
+.guide-admin{margin-top:6px}

@@ -69,8 +69,7 @@ function setViewTitle(view) {
     support: ['Suporte IA Web', 'Capture tela/áudio, gere registros padronizados SGD e consulte a base de procedimentos'],
     admin: ['Painel do Administrador', 'Usuários, status online, filas, integrações e base de procedimentos'],
     knowledge: ['Base de Procedimentos', 'Histórico de toda a equipe: os atendimentos encerrados e seus registros SGD'],
-    macros: ['Macros da Equipe', 'Modelos padronizados para acelerar respostas do suporte'],
-    guide: ['Manual & Guia', 'Orientações de uso, captura e limitações técnicas'],
+    guide: ['Manual & Guia', 'Como usar o sistema, a Base de Procedimentos e a quem avisar sobre erros'],
   };
   $('pageTitle').textContent = titles[view][0];
   $('pageSubtitle').textContent = titles[view][1];
@@ -81,7 +80,7 @@ function showView(view) {
     return;
   }
   state.view = view;
-  const sections = ['support', 'admin', 'knowledge', 'macros', 'guide'];
+  const sections = ['support', 'admin', 'knowledge', 'guide'];
   sections.forEach((name) => $(name + 'View').classList.toggle('hidden', name !== view));
   setViewTitle(view);
   document.querySelectorAll('.nav-item').forEach((el) => el.classList.toggle('active', el.dataset.view === view));
