@@ -201,6 +201,10 @@ class ProfileInput(BaseModel):
     access: str = Field(default="tecnico", pattern="^(tecnico|admin)$")
 
 
+class OnboardingInput(BaseModel):
+    queue_ids: list[str] = Field(default_factory=list, max_length=50)
+
+
 class QueueInput(BaseModel):
     name: str = Field(min_length=1, max_length=60)
 

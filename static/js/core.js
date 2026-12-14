@@ -60,6 +60,8 @@ function showApp() {
   refreshStatus();
   startPresence();
   showView('support');
+  // Conta nova: como usar o site e de qual fila a pessoa faz parte.
+  if (state.user.needs_onboarding) openOnboarding({ firstRun: true });
 }
 
 function setViewTitle(view) {

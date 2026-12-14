@@ -204,6 +204,10 @@ def _open_session(row, response: Response | None = None) -> Response:
             "SELECT name FROM profiles WHERE id = ?",
             (row["profile_id"],),
         ).fetchone()
+        onboarded = conn.execute(
+            "SELECT onboarded_at FROM users WHERE id = ?",
+            (row["id"],),
+        ).fetchone()
 
     response = response or JSONResponse(
         {
@@ -214,6 +218,7 @@ def _open_session(row, response: Response | None = None) -> Response:
                 "full_name": row["full_name"] or "",
                 "role": row["role"],
                 "profile_name": profile["name"] if profile else "",
+                "needs_onboarding": not (onboarded and onboarded["onboarded_at"]),
             }
         }
     )

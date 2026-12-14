@@ -164,3 +164,39 @@ def test_sem_gravacao_da_tela(attendance, make_user):
     assert tech_b.get(f"/api/procedures/{attendance_id}").json()["screen"] is None
     assert tech_b.get(f"/api/procedures/{attendance_id}/screen").status_code == 404
     assert tech_b.get(f"/api/procedures/{attendance_id}/thumb").status_code == 404
+
+
+def _fila(admin):
+    import uuid
+    response = admin.post("/api/admin/queues", json={"name": f"Fila {uuid.uuid4().hex[:6]}"})
+    assert response.status_code == 200, response.text
+    return response.json()["id"], response.json()["name"]
+
+
+def test_agrupado_pela_fila_de_quem_atendeu(admin, attendance, make_user):
+    fila_x, nome_x = _fila(admin)
+    fila_y, _ = _fila(admin)
+    _, tech_x = make_user(queue_ids=[fila_x])
+    _, tech_y = make_user(queue_ids=[fila_y])
+    _, sem_fila = make_user()
+    do_x = _encerrado(tech_x, attendance)
+    do_sem = _encerrado(sem_fila, attendance)
+
+    # Lista de uma fila: só os atendimentos de quem é dela.
+    ids_x = [i["id"] for i in _ids(tech_y, queue=fila_x)["items"]]
+    assert do_x in ids_x and do_sem not in ids_x
+    assert do_x not in [i["id"] for i in _ids(tech_y, queue=fila_y)["items"]]
+    assert next(i for i in _ids(tech_y, queue=fila_x)["items"] if i["id"] == do_x)["queues"] == [nome_x]
+    sem = [i["id"] for i in _ids(tech_y, queue="none")["items"]]
+    assert do_sem in sem and do_x not in sem
+
+    # Agrupado: as filas do próprio usuário vêm primeiro.
+    data = tech_x.get("/api/procedures/groups").json()
+    assert data["groups"][0]["id"] == fila_x and data["groups"][0]["mine"]
+    grupo_x = next(g for g in data["groups"] if g["id"] == fila_x)
+    assert grupo_x["total"] == 1 and grupo_x["items"][0]["id"] == do_x
+    assert any(g["id"] == "none" and do_sem in [i["id"] for i in g["items"]] for g in data["groups"])
+
+    # Pesquisa vale dentro dos grupos.
+    vazio = tech_x.get("/api/procedures/groups", params={"q": "zzz-nada-zzz"}).json()
+    assert all(g["total"] == 0 for g in vazio["groups"])

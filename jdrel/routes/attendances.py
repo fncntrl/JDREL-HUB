@@ -440,12 +440,14 @@ def _like(text: str) -> str:
     return f"%{escaped}%"
 
 
-@router.get("/api/procedures")
-def list_procedures(
-    q: str = Query("", max_length=200),
-    page: int = Query(1, ge=1, le=100000),
-    user: dict[str, str] = Depends(get_current_user),
-):
+NO_QUEUE = "none"
+GROUP_PREVIEW = 6
+
+
+def _procedures_filter(
+    user: dict[str, str], q: str, queue: str
+) -> tuple[str, list[Any]]:
+    """WHERE da base: visibilidade, pesquisa e fila de quem atendeu."""
     where, args = _procedures_scope(user)
     term = q.strip()
 
@@ -459,49 +461,148 @@ def list_procedures(
         ) + ")"
         args = [*args, *([_like(term)] * len(fields))]
 
-    with db() as conn:
-        total = conn.execute(
-            f"SELECT COUNT(*) FROM attendances a JOIN users u ON a.user_id = u.id WHERE {where}",
-            args,
-        ).fetchone()[0]
+    # O atendimento fica na(s) fila(s) de quem atendeu.
+    if queue == NO_QUEUE:
+        where += " AND NOT EXISTS (SELECT 1 FROM user_queues uq WHERE uq.user_id = a.user_id)"
+    elif queue:
+        where += " AND EXISTS (SELECT 1 FROM user_queues uq WHERE uq.user_id = a.user_id AND uq.queue_id = ?)"
+        args = [*args, queue]
 
-        rows = conn.execute(
+    return where, args
+
+
+def _query_procedures(
+    conn: sqlite3.Connection,
+    user: dict[str, str],
+    where: str,
+    args: list[Any],
+    limit: int,
+    offset: int = 0,
+) -> tuple[int, list[dict[str, Any]]]:
+    total = conn.execute(
+        f"SELECT COUNT(*) FROM attendances a JOIN users u ON a.user_id = u.id WHERE {where}",
+        args,
+    ).fetchone()[0]
+
+    rows = conn.execute(
+        f"""
+        SELECT
+            a.id, a.user_id, a.started_at, a.ended_at, a.duration_seconds, a.status,
+            COALESCE(a.sgd_module, '') AS sgd_module,
+            COALESCE(a.sgd_subject, '') AS sgd_subject,
+            COALESCE(a.sgd_question, '') AS sgd_question,
+            COALESCE(a.sgd_text, '') <> '' AS has_sgd,
+            {_AUTHOR_SQL} AS author
+        FROM attendances a
+        JOIN users u ON a.user_id = u.id
+        WHERE {where}
+        ORDER BY a.created_at DESC
+        LIMIT ? OFFSET ?
+        """,
+        [*args, limit, offset],
+    ).fetchall()
+
+    queues_by_user: dict[str, list[str]] = {}
+    authors = list({row["user_id"] for row in rows})
+    if authors:
+        marks = ",".join("?" for _ in authors)
+        for link in conn.execute(
             f"""
-            SELECT
-                a.id, a.user_id, a.started_at, a.ended_at, a.duration_seconds, a.status,
-                COALESCE(a.sgd_module, '') AS sgd_module,
-                COALESCE(a.sgd_subject, '') AS sgd_subject,
-                COALESCE(a.sgd_question, '') AS sgd_question,
-                COALESCE(a.sgd_text, '') <> '' AS has_sgd,
-                {_AUTHOR_SQL} AS author
-            FROM attendances a
-            JOIN users u ON a.user_id = u.id
-            WHERE {where}
-            ORDER BY a.created_at DESC
-            LIMIT ? OFFSET ?
+            SELECT uq.user_id, q.name FROM user_queues uq
+            JOIN queues q ON q.id = uq.queue_id
+            WHERE uq.user_id IN ({marks})
+            ORDER BY q.name COLLATE NOCASE
             """,
-            [*args, PROCEDURES_PER_PAGE, (page - 1) * PROCEDURES_PER_PAGE],
-        ).fetchall()
+            authors,
+        ):
+            queues_by_user.setdefault(link["user_id"], []).append(link["name"])
 
     is_admin = user["role"] == "admin"
     items = []
     for row in rows:
         item = dict(row)
-        mine = item.pop("user_id") == user["id"]
+        author_id = item.pop("user_id")
+        mine = author_id == user["id"]
         item["has_sgd"] = bool(item["has_sgd"])
         item["has_screen"] = media_file(item["id"], "screen_recording") is not None
         item["has_thumb"] = _first_frame(item["id"]) is not None
+        item["queues"] = queues_by_user.get(author_id, [])
         item["mine"] = mine
         # Abrir completo (gravações e transcrição): só o dono e o admin.
         item["can_open"] = mine or is_admin
         items.append(item)
+
+    return total, items
+
+
+@router.get("/api/procedures")
+def list_procedures(
+    q: str = Query("", max_length=200),
+    page: int = Query(1, ge=1, le=100000),
+    queue: str = Query("", max_length=64),
+    user: dict[str, str] = Depends(get_current_user),
+):
+    """Atendimentos da base (todos ou de uma fila), paginados."""
+    where, args = _procedures_filter(user, q, queue)
+
+    with db() as conn:
+        total, items = _query_procedures(
+            conn, user, where, args, PROCEDURES_PER_PAGE, (page - 1) * PROCEDURES_PER_PAGE
+        )
 
     return {
         "items": items,
         "total": total,
         "page": page,
         "per_page": PROCEDURES_PER_PAGE,
-        "can_delete": is_admin,
+        "can_delete": user["role"] == "admin",
+    }
+
+
+@router.get("/api/procedures/groups")
+def procedure_groups(
+    q: str = Query("", max_length=200),
+    user: dict[str, str] = Depends(get_current_user),
+):
+    """A base agrupada por fila: as filas de quem atende, com os atendimentos
+    mais recentes de cada uma. As filas do próprio usuário vêm primeiro."""
+    with db() as conn:
+        queues = conn.execute(
+            """
+            SELECT q.id, q.name,
+                   EXISTS (SELECT 1 FROM user_queues uq
+                           WHERE uq.queue_id = q.id AND uq.user_id = ?) AS mine
+            FROM queues q
+            """,
+            (user["id"],),
+        ).fetchall()
+
+        groups = []
+        for queue in queues:
+            where, args = _procedures_filter(user, q, queue["id"])
+            total, items = _query_procedures(conn, user, where, args, GROUP_PREVIEW)
+            groups.append({
+                "id": queue["id"], "name": queue["name"], "mine": bool(queue["mine"]),
+                "total": total, "items": items,
+            })
+
+        where, args = _procedures_filter(user, q, NO_QUEUE)
+        total, items = _query_procedures(conn, user, where, args, GROUP_PREVIEW)
+        where, args = _procedures_filter(user, q, "")
+        overall = conn.execute(
+            f"SELECT COUNT(*) FROM attendances a JOIN users u ON a.user_id = u.id WHERE {where}",
+            args,
+        ).fetchone()[0]
+
+    groups.sort(key=lambda g: (not g["mine"], g["name"].lower()))
+    if total:
+        groups.append({"id": NO_QUEUE, "name": "Sem fila", "mine": False, "total": total, "items": items})
+
+    return {
+        "groups": groups,
+        "total": overall,
+        "preview": GROUP_PREVIEW,
+        "can_delete": user["role"] == "admin",
     }
 
 

@@ -21,6 +21,7 @@ from jdrel.routes import (
     auth,
     capture,
     knowledge,
+    onboarding,
 )
 from jdrel.database import init_db
 from jdrel.security import get_fernet
@@ -65,6 +66,7 @@ for module in (
     admin_settings,
     knowledge,
     admin_users,
+    onboarding,
 ):
     app.include_router(module.router)
 
