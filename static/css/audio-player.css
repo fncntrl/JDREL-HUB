@@ -31,9 +31,9 @@
 .audio-source.is-live{border-color:var(--accent-dim);box-shadow:0 0 0 1px var(--accent-soft),0 10px 28px -12px var(--accent-soft)}
 .audio-source.is-ready{border-color:var(--accent-dim)}
 .audio-source > audio{display:none}
-.audio-label b{font-size:9.5px;letter-spacing:.5px}
-.audio-label small{font-size:10px;line-height:1.35}
-.audio-indicator{width:28px;height:28px;border-radius:8px;font-size:13px;flex:none}
+.audio-label b{font-size:11.5px;letter-spacing:.5px}
+.audio-label small{font-size:12px;line-height:1.35}
+.audio-indicator{width:28px;height:28px;border-radius:8px;font-size:14px;flex:none}
 .audio-source.is-live .audio-indicator{animation:apGlow 1.6s ease-in-out infinite}
 
 .ap{display:flex;align-items:center;gap:10px;margin-top:10px}
@@ -44,7 +44,7 @@
 }
 .ap-play:hover:not(:disabled){transform:scale(1.06);filter:brightness(1.08)}
 .ap-play:focus-visible{outline:2px solid #ffffff;outline-offset:2px}
-.ap-play:disabled{opacity:1;cursor:default;background:#232943;color:#575d7c;box-shadow:none}
+.ap-play:disabled{opacity:1;cursor:default;background:#292c35;color:#606673;box-shadow:none}
 .ap-play svg{width:15px;height:15px;fill:currentColor}
 .ap-icon-pause,.ap-rec-dot{display:none}
 .ap.is-playing .ap-icon-play{display:none}
@@ -67,18 +67,18 @@
 .ap-wave:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .ap-empty{
   position:absolute;inset:0;display:grid;place-items:center;
-  font-size:10px;color:#646c90;letter-spacing:.3px;pointer-events:none;
+  font-size:12px;color:#6f7685;letter-spacing:.3px;pointer-events:none;
 }
 .ap:not([data-state="idle"]) .ap-empty{display:none}
 
 .ap-time{
-  flex:none;min-width:74px;text-align:right;font-size:10.5px;color:#aaaec1;
+  flex:none;min-width:74px;text-align:right;font-size:12.5px;color:#afb3bc;
   font-variant-numeric:tabular-nums;letter-spacing:.2px;
 }
 .ap[data-state="live"] .ap-time{color:#ff8a92}
 .ap-download{
   flex:none;width:28px;height:28px;border-radius:8px;display:grid;place-items:center;
-  color:#aaaec1;background:#ffffff08;border:1px solid #ffffff12;transition:color .15s,border-color .15s,background .15s;
+  color:#afb3bc;background:#ffffff08;border:1px solid #ffffff12;transition:color .15s,border-color .15s,background .15s;
 }
 .ap-download:hover{color:var(--accent);border-color:var(--accent-soft);background:var(--accent-soft)}
 .ap-download svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}

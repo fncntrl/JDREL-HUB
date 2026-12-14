@@ -2,38 +2,38 @@
 
 /* Base de procedimentos por módulo */
 .kb-toolbar{display:flex;align-items:center;gap:10px;margin-bottom:14px}
-.kb-toolbar input{flex:1;min-width:0;background:#141726;border:1px solid #2d3456;color:#e3e5f0;padding:10px 11px;border-radius:8px;outline:none;font-size:10px}
+.kb-toolbar input{flex:1;min-width:0;background:#17191e;border:1px solid #343944;color:#e6e8ed;padding:10px 11px;border-radius:8px;outline:none;font-size:12px}
 .kb-modules{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
-.kb-module-card{display:flex;align-items:center;gap:11px;text-align:left;background:linear-gradient(180deg,#1d2238,#1a1e33);border:1px solid #2d3456;border-radius:11px;padding:14px;color:inherit;transition:border-color .15s,transform .15s}
+.kb-module-card{display:flex;align-items:center;gap:11px;text-align:left;background:linear-gradient(180deg,#22252c,#1f2228);border:1px solid #343944;border-radius:11px;padding:14px;color:inherit;transition:border-color .15s,transform .15s}
 .kb-module-card:hover{border-color:#6a4120;transform:translateY(-1px)}
 .kb-module-card:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
 .kb-module-icon{width:38px;height:38px;flex:none;border-radius:10px;display:grid;place-items:center;background:#2c1c0d;border:1px solid #4a2e14;font-size:17px}
 .kb-module-text{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
-.kb-module-text small{font-size:8px;font-weight:800;letter-spacing:1px;color:#f98b24}
-.kb-module-text b{font-size:12px;color:#ffffff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.kb-module-text span{font-size:9px;color:var(--muted)}
-.kb-module-arrow{color:#6e779b;font-size:18px}
+.kb-module-text small{font-size:10px;font-weight:800;letter-spacing:1px;color:#f98b24}
+.kb-module-text b{font-size:13.5px;color:#ffffff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kb-module-text span{font-size:11px;color:var(--muted)}
+.kb-module-arrow{color:#798090;font-size:18px}
 .kb-module-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.kb-module-head h3{margin:0;font-size:13px}
+.kb-module-head h3{margin:0;font-size:14px}
 .kb-pager{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:14px}
 .article-code{color:#fba350;font-weight:800;margin-right:6px}
 /* Painel do admin: importação de módulos */
-.central-modules{border:1px solid #2b3354;background:#161a2c;border-radius:10px;padding:12px;margin-bottom:16px;display:grid;gap:10px}
+.central-modules{border:1px solid #333742;background:#1a1d22;border-radius:10px;padding:12px;margin-bottom:16px;display:grid;gap:10px}
 .central-modules-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .central-modules-head>div{display:flex;flex-direction:column;gap:4px}
-.central-modules-head b{font-size:11px;color:#ffffff}
-.central-modules-head small{font-size:9px;color:var(--muted);line-height:1.5;max-width:720px}
+.central-modules-head b{font-size:13px;color:#ffffff}
+.central-modules-head small{font-size:11px;color:var(--muted);line-height:1.5;max-width:720px}
 #centralModulesRunning{color:#fba350;white-space:nowrap}
 .central-modules-list{display:grid;gap:7px}
-.central-module-row{display:flex;align-items:center;gap:11px;background:#1a1f34;border:1px solid #2b3354;border-radius:9px;padding:9px 11px}
+.central-module-row{display:flex;align-items:center;gap:11px;background:#1f2229;border:1px solid #333742;border-radius:9px;padding:9px 11px}
 .central-module-row.is-running{border-color:#6a4120;background:#1f1a14}
-.central-module-row .kb-module-icon{width:32px;height:32px;font-size:14px}
+.central-module-row .kb-module-icon{width:32px;height:32px;font-size:15px}
 .central-module-info{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0}
-.central-module-info b{font-size:10px;color:#ffffff}
-.central-module-info small{font-size:9px;color:var(--muted)}
+.central-module-info b{font-size:12px;color:#ffffff}
+.central-module-info small{font-size:11px;color:var(--muted)}
 .central-module-error{color:#ee8a91!important}
 .central-module-actions{display:flex;gap:6px;align-items:center}
-.central-progress{height:6px;border-radius:6px;background:#2a2f4a;overflow:hidden;max-width:420px}
+.central-progress{height:6px;border-radius:6px;background:#2e333c;overflow:hidden;max-width:420px}
 .central-progress i{display:block;height:100%;background:linear-gradient(90deg,#FF9D06,#FF7B00);transition:width .4s}
 .central-progress-text{color:#fba350!important}
 .central-modules-other{display:flex;gap:8px;align-items:center;flex-wrap:wrap}

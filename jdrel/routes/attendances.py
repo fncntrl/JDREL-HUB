@@ -1,8 +1,8 @@
 """Rotas de atendimentos: criar, encerrar, listar, excluir e salvar o SGD.
 
 Também a Base de Procedimentos: o histórico de toda a equipe, em que cada
-atendimento encerrado aparece para todos (só o registro SGD; gravações e
-transcrição continuam só para o dono e o administrador)."""
+atendimento encerrado aparece para todos, com o registro SGD e a gravação da
+tela (áudios e transcrição continuam só para o dono e o administrador)."""
 
 from __future__ import annotations
 
@@ -13,15 +13,16 @@ from typing import Any
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 
 from jdrel.config import STORAGE_DIR, utc_now
 from jdrel.database import db, load_segments, write_audit
 from jdrel.deps import attendance_row, get_current_user, require_admin
 from jdrel.schemas import BulkDeleteInput, SgdSaveInput, SgdSummaryInput
 from jdrel.services.central import _attendance_links, _links_summary
-from jdrel.services.media import media_summary
+from jdrel.services.media import media_file, media_summary
 from jdrel.services.transcription import _transcription_locks
-from jdrel.utils import safe_json
+from jdrel.utils import MEDIA_SUFFIXES, safe_json
 
 router = APIRouter()
 
@@ -488,6 +489,8 @@ def list_procedures(
         item = dict(row)
         mine = item.pop("user_id") == user["id"]
         item["has_sgd"] = bool(item["has_sgd"])
+        item["has_screen"] = media_file(item["id"], "screen_recording") is not None
+        item["has_thumb"] = _first_frame(item["id"]) is not None
         item["mine"] = mine
         # Abrir completo (gravações e transcrição): só o dono e o admin.
         item["can_open"] = mine or is_admin
@@ -507,24 +510,11 @@ def get_procedure(
     attendance_id: str,
     user: dict[str, str] = Depends(get_current_user),
 ):
-    """O registro SGD de um atendimento encerrado, para qualquer pessoa da
-    equipe. Sem gravações, transcrição, anotações nem análise."""
-    with db() as conn:
-        row = conn.execute(
-            f"""
-            SELECT a.*, {_AUTHOR_SQL} AS author
-            FROM attendances a JOIN users u ON a.user_id = u.id
-            WHERE a.id = ?
-            """,
-            (attendance_id,),
-        ).fetchone()
-
-    if not row:
-        raise HTTPException(status_code=404, detail="Atendimento não encontrado.")
-
+    """O registro SGD e a gravação da tela de um atendimento encerrado, para
+    qualquer pessoa da equipe. Sem áudios, transcrição, anotações nem análise."""
+    row = _procedure_row(attendance_id, user)
     mine = row["user_id"] == user["id"]
-    if row["status"] != "finalizado" and not mine and user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Você não tem acesso a este atendimento.")
+    screen = media_file(attendance_id, "screen_recording")
 
     return {
         "id": row["id"],
@@ -539,4 +529,89 @@ def get_procedure(
         "sgd_question": row["sgd_question"] or "",
         "mine": mine,
         "can_open": mine or user["role"] == "admin",
+        "screen": {
+            "url": f"/api/procedures/{attendance_id}/screen",
+            "bytes": screen.stat().st_size,
+            "duration": _screen_duration(screen),
+        } if screen else None,
+        "thumb_url": f"/api/procedures/{attendance_id}/thumb" if _first_frame(attendance_id) else None,
     }
+
+
+def _procedure_row(attendance_id: str, user: dict[str, str]) -> sqlite3.Row:
+    """Atendimento da base: encerrado vale para todos; em andamento, só para o
+    dono e o administrador."""
+    with db() as conn:
+        row = conn.execute(
+            f"""
+            SELECT a.*, {_AUTHOR_SQL} AS author
+            FROM attendances a JOIN users u ON a.user_id = u.id
+            WHERE a.id = ?
+            """,
+            (attendance_id,),
+        ).fetchone()
+
+    if not row:
+        raise HTTPException(status_code=404, detail="Atendimento não encontrado.")
+
+    if row["status"] != "finalizado" and row["user_id"] != user["id"] and user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Você não tem acesso a este atendimento.")
+
+    return row
+
+
+def _screen_duration(screen) -> float | None:
+    meta_path = screen.with_name("screen_recording.meta.json")
+    meta = safe_json(meta_path.read_text(encoding="utf-8") if meta_path.exists() else "", {})
+    return meta.get("duration") if isinstance(meta, dict) else None
+
+
+FRAME_TYPES = {".png": "image/png", ".jpg": "image/jpeg"}
+
+
+def _first_frame(attendance_id: str):
+    """Primeiro quadro capturado da tela (capa do card), se houver."""
+    folder = (STORAGE_DIR / attendance_id / "frames").resolve()
+    if folder.parent.parent != STORAGE_DIR or not folder.is_dir():
+        return None
+    frames = sorted(
+        path for path in folder.iterdir()
+        if path.is_file() and path.suffix.lower() in FRAME_TYPES
+    )
+    return frames[0] if frames else None
+
+
+# Mesmos cuidados da rota de mídia do atendimento: tipo da lista fixa,
+# sem cache compartilhado e "sandbox" se o arquivo for aberto direto.
+_SAFE_MEDIA_HEADERS = {
+    "Cache-Control": "private, no-store",
+    "Content-Security-Policy": "sandbox",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+@router.get("/api/procedures/{attendance_id}/screen")
+def get_procedure_screen(
+    attendance_id: str,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    """Gravação da tela, para a equipe assistir na Base de Procedimentos."""
+    _procedure_row(attendance_id, user)
+    path = media_file(attendance_id, "screen_recording")
+    media_type = MEDIA_SUFFIXES.get(path.suffix.lower()) if path else None
+    if not media_type:
+        raise HTTPException(status_code=404, detail="Este atendimento não tem gravação da tela.")
+    return FileResponse(path, media_type=media_type, headers=_SAFE_MEDIA_HEADERS)
+
+
+@router.get("/api/procedures/{attendance_id}/thumb")
+def get_procedure_thumb(
+    attendance_id: str,
+    user: dict[str, str] = Depends(get_current_user),
+):
+    """Capa do card: o primeiro quadro capturado da tela."""
+    _procedure_row(attendance_id, user)
+    frame = _first_frame(attendance_id)
+    if not frame:
+        raise HTTPException(status_code=404, detail="Sem imagem da tela.")
+    return FileResponse(frame, media_type=FRAME_TYPES[frame.suffix.lower()], headers=_SAFE_MEDIA_HEADERS)
