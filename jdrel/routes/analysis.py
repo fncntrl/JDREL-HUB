@@ -12,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from jdrel.config import AI_THINKING_LEVEL, GEMINI_PRIMARY_TIMEOUT, log
 from jdrel.database import db, load_segments, write_audit
-from jdrel.deps import attendance_row, get_current_user, limit_ai_calls
+from jdrel.deps import editable_attendance_row, get_current_user, limit_ai_calls
 from jdrel.schemas import AnalyzeInput, CentralLinksInput, GenerateInput, ValidateInput
 from jdrel.services.ai_jobs import ai_job
 from jdrel.services.central import CENTRAL_HOST, _attendance_links, _links_summary, _save_attendance_links, central_auto_search_enabled, central_candidates, central_codes, central_local_first_enabled, fetch_central_article, linked_central_docs, local_central_search, local_central_terms, search_and_store, upsert_central_doc
@@ -47,7 +47,7 @@ async def _analyze_attendance(
     user: dict[str, str],
 ):
     limit_ai_calls(user)
-    attendance = await run_in_threadpool(attendance_row, attendance_id, user)
+    attendance = await run_in_threadpool(editable_attendance_row, attendance_id, user)
 
     fallback = await transcribe_pending_with_gemini(
         attendance_id,
@@ -374,7 +374,7 @@ async def _generate_sgd(
     user: dict[str, str],
 ):
     limit_ai_calls(user)
-    row = await run_in_threadpool(attendance_row, attendance_id, user)
+    row = await run_in_threadpool(editable_attendance_row, attendance_id, user)
     segments = await run_in_threadpool(load_segments, attendance_id)
 
     analysis = safe_json(
@@ -512,7 +512,7 @@ async def validate_sgd(
     user: dict[str, str] = Depends(get_current_user),
 ):
     limit_ai_calls(user)
-    row = await run_in_threadpool(attendance_row, attendance_id, user)
+    row = await run_in_threadpool(editable_attendance_row, attendance_id, user)
     segments = await run_in_threadpool(load_segments, attendance_id)
 
     articles = safe_json(
@@ -572,7 +572,7 @@ async def central_live_search(
     """Prévia durante o atendimento: busca na Central pelas palavras-chave da
     transcrição até agora, sem usar o Gemini. Guarda o que encontrar para a
     análise final."""
-    row = await run_in_threadpool(attendance_row, attendance_id, user)
+    row = await run_in_threadpool(editable_attendance_row, attendance_id, user)
 
     if not await run_in_threadpool(central_auto_search_enabled):
         return {"enabled": False, "terms": [], "articles": []}
@@ -633,7 +633,7 @@ async def add_central_links(
     payload: CentralLinksInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
-    row = await run_in_threadpool(attendance_row, attendance_id, user)
+    row = await run_in_threadpool(editable_attendance_row, attendance_id, user)
     codes = central_codes(payload.urls, limit=5)
 
     if not codes:
@@ -676,7 +676,7 @@ def remove_central_link(
     url: str,
     user: dict[str, str] = Depends(get_current_user),
 ):
-    row = attendance_row(attendance_id, user)
+    row = editable_attendance_row(attendance_id, user)
     links = [link for link in _attendance_links(row) if link != url]
     _save_attendance_links(attendance_id, links)
     return {"links": _links_summary(links)}

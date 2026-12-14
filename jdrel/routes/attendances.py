@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 
 from jdrel.config import STORAGE_DIR, utc_now
 from jdrel.database import db, fold, load_segments, write_audit
-from jdrel.deps import attendance_row, get_current_user, require_admin
+from jdrel.deps import attendance_row, editable_attendance_row, get_current_user, require_admin
 from jdrel.schemas import BulkDeleteInput, SgdSaveInput, SgdSummaryInput
 from jdrel.services.central import _attendance_links, _links_summary
 from jdrel.services.media import media_file, media_summary
@@ -351,7 +351,7 @@ def save_sgd(
     payload: SgdSaveInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
-    attendance_row(
+    editable_attendance_row(
         attendance_id,
         user,
     )
@@ -418,7 +418,7 @@ def save_sgd_summary(
     user: dict[str, str] = Depends(get_current_user),
 ):
     """Salva o assunto e a interpretação da dúvida editados pelo técnico."""
-    attendance_row(attendance_id, user)
+    editable_attendance_row(attendance_id, user)
 
     with db() as conn:
         conn.execute(
