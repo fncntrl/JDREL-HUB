@@ -101,7 +101,7 @@
       <button class="nav-item" disabled aria-label="Chat IA ainda não disponível"><span class="nav-icon">▤</span> Chat IA</button>
       <button class="nav-item" data-view="knowledge"><span class="nav-icon">▣</span> Base de Procedimentos <span class="nav-count" id="knowledgeCount" title="Atendimentos na base">0</span></button>
       <button class="nav-item active" data-view="support"><span class="nav-icon orange">◉</span> Suporte IA Web</button>
-      <button class="nav-item" data-view="macros"><span class="nav-icon">ϟ</span> Macros da Equipe</button>
+      <button class="nav-item" disabled aria-label="Macros da Equipe ainda não disponível"><span class="nav-icon">ϟ</span> Macros da Equipe</button>
       <div class="nav-label nav-spaced">CONTA</div>
       <button class="nav-item" data-view="guide"><span class="nav-icon">ⓘ</span> Manual & Guia</button>
       <div class="nav-label nav-spaced admin-only">ADMINISTRAÇÃO</div>
@@ -288,8 +288,41 @@
       </section>
 
       <section id="knowledgeView" class="view-section hidden"><div class="page-card"><div class="page-card-head"><div><span class="section-kicker">HISTÓRICO DA EQUIPE</span><h2>Base de procedimentos</h2><p>Todo atendimento encerrado por alguém da equipe aparece aqui, agrupado pela fila do problema principal (módulo), com a gravação da tela e o registro SGD. Use a pesquisa para achar como um caso parecido foi resolvido. Abrir o atendimento completo (áudios, transcrição e análise) é só para os administradores.</p></div><button class="btn btn-secondary" id="refreshProcedures">↻ Atualizar</button></div><div class="kb-toolbar"><input id="procSearch" type="search" maxlength="200" placeholder="Pesquisar por assunto, dúvida, texto do registro ou responsável…" autocomplete="off"/><select id="procModule" class="plain-select proc-module-select" aria-label="Filtrar por módulo"><option value="">Todos os módulos</option></select><span id="procTotal" class="source-count">0 atendimentos</span></div><div id="procQueues" class="proc-queues" role="tablist" aria-label="Filas"></div><div id="procBulkBar" class="history-bulk hidden"><span class="proc-bulk-left"><button type="button" class="btn btn-quiet btn-mini" id="procSelectAll">Selecionar os visíveis</button><span id="procSelectedCount" class="muted">Nenhum selecionado</span></span><span class="history-bulk-actions"><button type="button" class="btn btn-quiet btn-danger-quiet" id="procDeleteSelected" disabled>Excluir selecionados</button><button type="button" class="btn btn-danger" id="procDeleteAll">Excluir todos</button></span></div><div id="procGrid" class="proc-list"><div class="loading-line">Carregando atendimentos…</div></div><div id="procPager" class="kb-pager hidden"><button type="button" id="procPrev" class="btn btn-quiet btn-mini">‹ Anterior</button><span id="procPageInfo" class="muted"></span><button type="button" id="procNext" class="btn btn-quiet btn-mini">Próxima ›</button></div></div></section>
-      <section id="macrosView" class="view-section hidden"><div class="page-card"><span class="section-kicker">EM DESENVOLVIMENTO</span><h2>Macros da equipe</h2><p class="muted">A área está reservada para modelos de resposta padronizados. Nesta primeira versão, o foco está na captura, transcrição, análise e registro SGD.</p></div></section>
-      <section id="guideView" class="view-section hidden"><div class="page-card guide-card"><span class="section-kicker">GUIA RÁPIDO</span><h2>Como utilizar o Suporte IA</h2><button type="button" id="guideTutorialBtn" class="btn btn-secondary guide-tutorial">Ver o tutorial de boas-vindas</button><ol><li>Cadastre a chave do Gemini no <b>Painel do Administrador → Integrações</b> (perfil administrador).</li><li>Importe artigos reais da Central de Soluções em TXT, Markdown ou JSON. A integração direta depende de API/exportação autorizada.</li><li>Clique em <b>Iniciar atendimento</b> e selecione a tela, janela ou guia na janela do navegador.</li><li>Marque a opção de compartilhar áudio do sistema quando o navegador apresentar essa opção. Conceda acesso ao microfone.</li><li>O sistema registra as duas fontes separadamente e envia trechos para transcrição conforme a gravação avança.</li><li>Encerre, aguarde o envio dos últimos trechos, inclua notas complementares e clique em analisar.</li><li>Gere o SGD, revise, edite e copie o texto para o sistema oficial.</li><li>Ao encerrar, o atendimento entra na Base de Procedimentos, onde toda a equipe consulta o registro SGD.</li></ol><div class="security-callout"><b>Limitações importantes</b><p>A captura de áudio do sistema depende do navegador, sistema operacional e tipo de compartilhamento. O navegador não permite escolher um monitor por script: a seleção ocorre na janela nativa. A análise visual utiliza quadros amostrados (até 12 por atendimento nesta versão), não cada frame do vídeo. Se o Gemini não estiver configurado, a aplicação salva os dados locais, mas não simula a resposta das IAs.</p></div></div></section>
+      <section id="guideView" class="view-section hidden"><div class="page-card guide-card">
+        <span class="section-kicker">GUIA RÁPIDO</span><h2>Como usar o JDREL HUB</h2>
+        <div class="guide-beta"><b>🧪 Sistema em fase de testes</b><p>Encontrou um erro ou bug? Avise o <b>Giovani Filho</b> ou o <b>Gustavo Ferro</b>. Se puder, conte o que estava fazendo, o horário e mande um print da tela.</p></div>
+        <button type="button" id="guideTutorialBtn" class="btn btn-secondary guide-tutorial">Ver o tutorial de boas-vindas</button>
+        <h3>Passo a passo do atendimento</h3>
+        <ol>
+          <li>Em <b>Suporte IA Web</b>, clique em <b>Iniciar atendimento</b> e escolha a guia, a janela ou a tela onde está o atendimento (por exemplo, o GoTo).</li>
+          <li>Na janela do navegador, marque <b>Compartilhar áudio</b> e permita o microfone: o site separa a fala do cliente da sua.</li>
+          <li>Durante o atendimento, a conversa é transcrita ao vivo. Use as <b>notas complementares</b> para o que não ficou audível ou visível.</li>
+          <li>Ao terminar, clique em <b>Encerrar</b>. A IA analisa a conversa e a tela, procura o procedimento na Central de Soluções e gera o <b>registro SGD</b> sozinha.</li>
+          <li>Revise o <b>módulo</b> (clique na etiqueta para trocar), o <b>assunto</b>, a <b>dúvida do cliente</b> e o <b>registro</b>. Se quiser, use <b>Mais curto</b>, <b>Mais didático</b> ou <b>Validar Central</b>.</li>
+          <li>Copie o registro para o SGD <b>antes de iniciar outro atendimento</b>. Depois, ele continua na Base de Procedimentos para consulta e cópia.</li>
+        </ol>
+        <h3>Base de Procedimentos</h3>
+        <ul>
+          <li>Todo atendimento encerrado aparece na Base, em cards, com a <b>gravação da tela</b> e o <b>registro SGD</b>, para toda a equipe.</li>
+          <li>Cada atendimento fica na <b>fila do módulo do problema principal</b> (por exemplo, Agente de Comunicação → Utilitários → SUtecnica). Por isso, confira o módulo antes de sair do atendimento.</li>
+          <li>Use as abas das filas, o filtro de módulos ou a pesquisa para achar como alguém resolveu um caso parecido.</li>
+          <li>Abrir o atendimento completo (áudios, transcrição e análise) e excluir atendimentos é só para os administradores.</li>
+        </ul>
+        <h3>Bom saber</h3>
+        <ul>
+          <li>Gravações com <b>menos de 30 segundos</b> são descartadas sozinhas ao encerrar e não vão para a Base.</li>
+          <li>O registro costuma ficar pronto em menos de 1 minuto. Quando o Google está lento, pode levar até 2 minutos: <b>não recarregue a página</b>. Se recarregar, o registro aparece na Base quando ficar pronto.</li>
+          <li>A IA pode errar: sempre revise o registro antes de colar no SGD.</li>
+          <li><b>Chat IA</b> e <b>Macros da Equipe</b> ainda estão em desenvolvimento.</li>
+        </ul>
+        <div class="security-callout"><b>Limitações do navegador</b><p>Use o Chrome ou o Edge atualizados. O áudio do cliente só é captado ao compartilhar uma <b>guia</b> (marcando "Compartilhar áudio da guia") ou a <b>tela inteira</b> (marcando "Compartilhar áudio do sistema"); compartilhar só uma janela não envia áudio. A escolha da tela é sempre feita na janela do próprio navegador. A análise da tela usa imagens tiradas ao longo do atendimento, não cada quadro do vídeo.</p></div>
+        <div class="admin-only guide-admin"><h3>Para administradores</h3><ul>
+          <li><b>Painel › Usuários:</b> quem está online, perfis, filas de cada pessoa e ativar ou desativar contas.</li>
+          <li><b>Painel › Filas:</b> crie as filas e, em <b>Módulos</b>, diga quais assuntos cada fila atende. Um módulo fica em uma fila só.</li>
+          <li><b>Painel › Integrações:</b> chave e modelo do Gemini e login com o Google.</li>
+          <li><b>Base de Procedimentos:</b> só os administradores abrem o atendimento completo e excluem atendimentos.</li>
+        </ul></div>
+      </div></section>
     </main>
   </div>
   <div id="videoModal" class="video-modal hidden" role="dialog" aria-modal="true" aria-labelledby="videoModalTitle">
