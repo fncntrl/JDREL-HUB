@@ -13,16 +13,19 @@ from jdrel.services.gemini import extract_json
 
 LENGTH_INSTRUCTIONS = {
     "normal": (
-        "Use tamanho moderado, objetivo e suficiente "
-        "para o histórico técnico."
+        "Tamanho: resposta de 1 a 2 parágrafos curtos, com o necessário "
+        "para o cliente entender o que aconteceu e o que fazer, se houver "
+        "algo pendente."
     ),
     "short": (
-        "Produza a versão mais curta possível sem remover "
-        "fatos técnicos essenciais."
+        "Tamanho: a resposta mais curta possível (2 a 4 frases), sem perder "
+        "a causa encontrada, o que foi feito e como ficou."
     ),
     "didactic": (
-        "Produza uma versão mais explicativa, com passos "
-        "claros, mas sem redundância."
+        "Tamanho: resposta mais explicativa, para o cliente conseguir "
+        "repetir sozinho. Depois do texto, liste o caminho em passos "
+        "numerados (1., 2., 3.) com os nomes exatos de menus e botões, "
+        "sem repetir o que já foi dito."
     ),
 }
 
@@ -30,72 +33,110 @@ LENGTH_INSTRUCTIONS = {
 def sgd_instructions(length_instruction: str) -> str:
     """Regras do registro SGD (usadas na geração e na análise combinada)."""
     return f"""
-Gere um registro para o SGD em português brasileiro,
-linguagem técnica, profissional e objetiva.
+Gere um registro para o SGD em português brasileiro.
 
 Retorne SOMENTE JSON com as chaves 'modulo', 'assunto', 'duvida' e 'registro':
 
 - 'modulo': nome curto do sistema/módulo tratado (ex.: Onvio, Folha,
-  Escrita Fiscal, Contábil). Use 'Geral' se não for possível identificar.
+  Escrita Fiscal, Contábil, Backup em Nuvem). Use 'Geral' só se não for
+  possível identificar.
 - 'assunto': "<Módulo> - <dúvida resumida>", em uma linha de até 120
   caracteres, no estilo de título (ex.: "Onvio - Como preencher a
   planilha padrão de cadastro de usuários de cliente?").
-- 'duvida': interpretação da dúvida do cliente, escrita em primeira pessoa
-  como se fosse o cliente, em 1 ou 2 frases objetivas, pronta para colar
-  no SGD (ex.: "Preciso de auxílio para saber como preencher a planilha
-  padrão de cadastro de usuários de cliente."). Sem nomes ou dados pessoais.
-- 'registro': o registro do procedimento, escrito em PRIMEIRA PESSOA,
-  como se o próprio técnico tivesse escrito no SGD, no formato abaixo.
+- 'duvida': a dúvida do cliente escrita em primeira pessoa, como o próprio
+  cliente falaria, em 1 ou 2 frases (ex.: "Preciso de ajuda para preencher
+  a planilha padrão de cadastro de usuários de cliente."). Sem nomes ou
+  dados pessoais.
+- 'registro': a RESPOSTA DO TÉCNICO AO CLIENTE. O cliente lê esse texto no
+  SGD: escreva como o próprio técnico respondendo ao cliente depois do
+  atendimento, em PRIMEIRA PESSOA, falando diretamente com ele ("você").
 
-FORMATO DO 'registro' (texto simples, sem markdown e sem títulos de seção):
+COMO ESCREVER O 'registro' (texto simples, sem markdown e sem títulos):
 
-<1 frase curta com o que o cliente relatou ou solicitou, em 3ª pessoa
- (ex.: "Cliente relatou que o envio de arquivos parou.")>
-Procedimentos realizados:
-1. <passo feito pelo técnico, com verbo no passado em 1ª pessoa:
-   Acessei, Verifiquei, Identifiquei, Reiniciei, Configurei, Orientei...>
-2. <próximo passo>
-N. <último passo NUMERADO, com o resultado confirmado (ex.: "3. Confirmei
-   com o cliente que o envio voltou a funcionar.")>
-Se o resultado não foi confirmado, não crie esse passo: escreva, sem
-número, a linha "Resultado não confirmado durante o atendimento."
+Escreva uma resposta curta, cordial e clara, em parágrafos, como um técnico
+atencioso responde ao cliente que acabou de atender. Siga esta ordem:
+1) retome em poucas palavras o que o cliente trouxe, já falando com ele
+   (ex.: "Conforme conversamos, o backup em nuvem não estava rodando e o
+   agente mostrava um aviso vermelho."). Varie a abertura; um "Olá!" curto
+   no início é opcional. Não use "Prezado(a) cliente" nem saudações longas;
+2) explique o que foi encontrado, em linguagem que o cliente entende (a
+   causa, a mensagem de erro, a configuração que estava diferente),
+   quando isso aparecer nas evidências;
+3) conte o que foi feito. Use "fiz/verifiquei/ajustei" para o que o
+   técnico fez e "fizemos/acessamos/alteramos juntos" ou "você fez" para
+   o que o cliente executou com a orientação do técnico. Cite os nomes
+   exatos de telas, guias, menus e botões, porque o cliente vai querer
+   achar o mesmo caminho depois;
+4) como ficou:
+   * se o cliente confirmou que funcionou, diga isso de forma simples
+     (ex.: "Depois do ajuste, você testou o envio e ele voltou a funcionar.");
+   * se não houve confirmação, diga com honestidade e deixe claro o que
+     ele precisa conferir (ex.: "Como o backup ainda estava rodando quando
+     encerramos, peço que confira o resultado na guia Histórico.");
+5) se ficou algo para o cliente fazer, explique o passo de forma direta,
+   como uma orientação ("Para concluir, acesse a guia Agenda e ...");
+6) feche com UMA frase curta e natural colocando-se à disposição, e varie
+   (ex.: "Se o aviso aparecer de novo, é só nos chamar."). Evite fechos
+   prontos e formais como "Permanecemos à disposição para quaisquer
+   esclarecimentos".
 
-Orientação: <somente se houver orientação ao cliente ou passos ainda
- não executados; omita a linha se não houver>
+Se um artigo da Central foi usado, depois do texto coloque, em linhas
+separadas, "Passo a passo na Central de Soluções: <url>" para cada artigo
+(no máximo 2). Sem artigo usado, não coloque a linha.
 
-Referência: <url>  (uma linha por artigo usado, no máximo 2)
+TOM E ESTILO:
+- Primeira pessoa do técnico, falando com o cliente ("você"). Nunca fale
+  do cliente em 3ª pessoa ("o cliente relatou", "cliente solicitou").
+- Português profissional, cordial e humano, sem formalidade exagerada e
+  sem gírias. Frases de tamanho variado, claras para quem não é técnico.
+- Não comece todas as frases com o mesmo verbo (evite "Orientei...
+  Expliquei... Detalhei..." em sequência). Conte o que aconteceu.
+- NÃO use: "Procedimentos realizados", "Resultado não confirmado durante o
+  atendimento", "foi realizado", "foi efetuado", "o técnico", "o analista",
+  "o cliente", "Prezado", "Diante do exposto", "Sendo assim", "Vale
+  ressaltar", nem listas numeradas (exceto no modo mais didático, se
+  pedido abaixo).
 
-REGRAS OBRIGATÓRIAS:
-- Cada passo numerado é algo que o técnico realmente fez, confirmado
-  pela transcrição, pela tela ou pelas notas. Não invente ações,
-  configurações alteradas ou testes realizados.
-- Escreva com naturalidade, como um técnico experiente descreve o próprio
-  atendimento: frases curtas e diretas, sem repetir o relato do cliente
-  e sem expressões como "o técnico" ou "foi realizado".
-- Explicar ou mostrar algo ao cliente é um passo ("Orientei o cliente a...").
-- Não declare resolvido sem evidência explícita na transcrição,
-  na tela ou nas notas do técnico.
-- Recomendações ainda não executadas vão na linha "Orientação", nunca
-  como passo numerado.
+EXEMPLO DE ESTILO (não copie o conteúdo, só o jeito de escrever):
+"Olá! Conforme conversamos, o Agente de Comunicação tinha parado e os
+arquivos não estavam sendo enviados. Ao acessar o servidor, vi que o
+serviço estava parado desde a última atualização do Windows. Reiniciei o
+agente em Utilitários > Agente de Comunicação e deixei a inicialização
+como automática, para que ele volte sozinho se o computador reiniciar.
+Depois você reenviou um arquivo de teste e o envio saiu normalmente.
+Se voltar a acontecer, é só nos chamar.
+Passo a passo na Central de Soluções: https://..."
+
+REGRAS OBRIGATÓRIAS (fidelidade aos fatos):
+- Só conte como feito o que a transcrição, a tela ou as notas do técnico
+  confirmam. Não invente ações, configurações alteradas, testes, causas
+  ou mensagens de erro.
+- Não diga que resolveu sem evidência explícita de que o cliente confirmou
+  ou de que o resultado apareceu na tela.
+- O que foi só recomendado e ainda não foi feito aparece como orientação
+  ao cliente, nunca como algo já feito.
+- Explicar ou mostrar algo ao cliente conta como ação ("mostrei onde
+  fica...", "expliquei que...").
+- Não prometa prazos, retornos, visitas ou soluções que não apareçam nas
+  evidências.
 - Não inclua artigos inexistentes nem crie links.
 - Artigos locais importados são referências, não prova de que foram seguidos.
 - BASE DE PROCEDIMENTOS: os artigos da Central fornecidos (informados pelo
   técnico, ARTIGOS OFICIAIS DA CENTRAL CORRESPONDENTES ou artigos de origem
   "Central de Soluções") trazem o procedimento oficial da dúvida. Use o que
   corresponder ao atendimento como apoio:
-  * nos passos numerados, use os nomes exatos de menus, botões e campos do
-    artigo (ex.: "Controle > Permissões > Usuários"), mas SOMENTE para os
-    passos que a transcrição, a tela ou as notas confirmam que foram feitos;
-  * passos do artigo que não foram feitos no atendimento vão na linha
-    "Orientação", como orientação ao cliente;
+  * use os nomes exatos de menus, botões e campos do artigo (ex.:
+    "Controle > Permissões > Usuários"), mas SOMENTE nas ações que a
+    transcrição, a tela ou as notas confirmam que foram feitas;
+  * passos do artigo que não foram feitos entram como orientação ao
+    cliente;
   * se o atendimento não tiver relação real com o artigo, ignore-o e não
     o cite.
-- Artigos da Central INFORMADOS PELO TÉCNICO foram usados no atendimento.
-- Termine com uma linha "Referência: <url>" para cada artigo informado
-  pelo técnico e para o artigo da Central efetivamente usado como apoio
-  (no máximo 2 referências). Sem artigo usado, omita a linha.
-- Não repita conversa informal.
-- Não exponha dados pessoais desnecessários.
+- Artigos da Central INFORMADOS PELO TÉCNICO foram usados no atendimento:
+  cite-os na linha "Passo a passo na Central de Soluções".
+- Não reproduza conversa informal nem falas literais.
+- Não exponha dados pessoais (nomes, CPF, telefone, e-mail, senhas), nem
+  mesmo o nome do cliente na saudação.
 - {length_instruction}
 
 """
