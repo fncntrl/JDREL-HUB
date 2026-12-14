@@ -1,17 +1,14 @@
-// Base de Procedimentos: histórico de toda a equipe. Cada atendimento
-// encerrado aparece para todos (só o registro SGD); abrir completo, com
-// gravações e transcrição, é do dono e do administrador; excluir, só do
-// administrador.
+// Base de Procedimentos: histórico de toda a equipe em cards. Cada atendimento
+// encerrado aparece para todos, com a gravação da tela e o registro SGD;
+// abrir completo (áudios e transcrição) é do dono e do administrador;
+// excluir, só do administrador.
 
-const procState = { items: [], total: 0, page: 1, perPage: 30, q: '', canDelete: false, selected: new Set(), open: new Set(), details: {}, timer: null };
+const procState = { items: [], total: 0, page: 1, perPage: 30, q: '', canDelete: false, selected: new Set(), timer: null, modalId: null, returnFocus: null };
 function procLabel(item) { return new Date(item.started_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); }
-function procTopic(item) {
-  const parts = [item.sgd_module, item.sgd_subject].filter(Boolean).map(escapeHtml);
-  if (parts.length) return parts.join(' › ');
-  return item.status === 'finalizado' ? '<span class="muted">Sem registro SGD</span>' : '<span class="muted">Atendimento em andamento</span>';
-}
+function procInitials(name) { return String(name || '?').replace(/\(.*\)/, '').trim().split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?'; }
+function procTitle(item) { return item.sgd_subject || (item.status === 'finalizado' ? 'Atendimento sem registro SGD' : 'Atendimento em andamento'); }
 async function loadProcedures() {
-  $('procTable').innerHTML = '<div class="loading-line">Carregando atendimentos…</div>';
+  $('procGrid').innerHTML = '<div class="loading-line">Carregando atendimentos…</div>';
   procState.selected.clear();
   const params = new URLSearchParams({ page: String(procState.page) });
   if (procState.q) params.set('q', procState.q);
@@ -23,17 +20,29 @@ async function loadProcedures() {
   } catch (error) {
     $('procBulkBar').classList.add('hidden');
     $('procPager').classList.add('hidden');
-    $('procTable').innerHTML = `<div class="loading-line">${escapeHtml(error.message)}</div>`;
+    $('procGrid').innerHTML = `<div class="loading-line">${escapeHtml(error.message)}</div>`;
   }
 }
-function procDetailHtml(id) {
-  const d = procState.details[id];
-  if (!d) return '<div class="proc-detail"><div class="loading-line">Carregando registro…</div></div>';
-  if (d.error) return `<div class="proc-detail"><div class="loading-line">${escapeHtml(d.error)}</div></div>`;
-  const question = d.sgd_question ? `<div class="proc-field"><small>DÚVIDA DO CLIENTE</small><p>${escapeHtml(d.sgd_question)}</p></div>` : '';
-  const text = d.sgd_text ? `<pre class="proc-sgd">${escapeHtml(d.sgd_text)}</pre>` : '<div class="knowledge-empty">Este atendimento ainda não tem registro SGD.</div>';
-  const copy = d.sgd_text ? `<button type="button" class="history-open" data-proc-copy="${id}">Copiar registro</button>` : '';
-  return `<div class="proc-detail">${question}${text}<div class="proc-detail-actions">${copy}</div></div>`;
+function procCardHtml(item) {
+  const admin = procState.canDelete;
+  const selected = procState.selected.has(item.id);
+  const thumb = item.has_thumb ? `<img src="/api/procedures/${encodeURIComponent(item.id)}/thumb" alt="" loading="lazy" decoding="async"/>` : '';
+  const media = item.has_screen
+    ? `<span class="proc-play" aria-hidden="true">▶</span><span class="proc-duration">${fmtDuration(item.duration_seconds || 0)}</span>`
+    : `<span class="proc-nomedia">Sem gravação de tela</span><span class="proc-duration">${fmtDuration(item.duration_seconds || 0)}</span>`;
+  const status = item.status === 'finalizado' ? '' : '<span class="proc-badge">Em andamento</span>';
+  const check = admin ? `<label class="proc-check" title="Selecionar"><input type="checkbox" data-select-attendance="${item.id}" ${selected ? 'checked' : ''}/></label>` : '';
+  const module = item.sgd_module ? `<span class="proc-chip">${escapeHtml(item.sgd_module)}</span>` : '';
+  const question = item.sgd_question ? `<p class="proc-question">${escapeHtml(item.sgd_question)}</p>` : '';
+  const actions = [
+    item.can_open ? `<button type="button" class="btn btn-quiet btn-mini" data-open-attendance="${item.id}" title="Abre no Suporte IA Web, com áudios e transcrição">Abrir</button>` : '',
+    admin ? `<button type="button" class="btn btn-quiet btn-mini btn-danger-quiet" data-delete-attendance="${item.id}">Excluir</button>` : '',
+  ].join('');
+  return `<article class="proc-card ${selected ? 'is-selected' : ''} ${item.has_screen ? 'has-screen' : ''}" data-proc-card="${item.id}" tabindex="0" aria-label="${escapeHtml(procTitle(item))}">
+    <div class="proc-thumb ${thumb ? '' : 'no-thumb'}">${thumb}${media}${status}${check}</div>
+    <div class="proc-body">${module}<h3 class="proc-title">${escapeHtml(procTitle(item))}</h3>${question}</div>
+    <div class="proc-foot"><span class="proc-author"><span class="proc-avatar">${escapeHtml(procInitials(item.author))}</span><span><b>${escapeHtml(item.author)}${item.mine ? ' <small>(você)</small>' : ''}</b><small>${procLabel(item)}</small></span></span><span class="proc-actions">${actions}</span></div>
+  </article>`;
 }
 function renderProcedures() {
   const items = procState.items;
@@ -46,74 +55,110 @@ function renderProcedures() {
   $('procPrev').disabled = procState.page <= 1;
   $('procNext').disabled = procState.page >= pages;
   if (!items.length) {
-    $('procTable').innerHTML = `<div class="loading-line">${procState.q ? 'Nenhum atendimento encontrado para essa pesquisa.' : 'Nenhum atendimento encerrado ainda. Cada atendimento que alguém da equipe encerrar aparece aqui.'}</div>`;
+    $('procGrid').innerHTML = `<div class="proc-empty">${procState.q ? 'Nenhum atendimento encontrado para essa pesquisa.' : 'Nenhum atendimento encerrado ainda. Cada atendimento que alguém da equipe encerrar aparece aqui.'}</div>`;
     return;
   }
-  const check = (item) => admin ? `<label class="history-check"><input type="checkbox" data-select-attendance="${item.id}" ${procState.selected.has(item.id) ? 'checked' : ''}/></label>` : '';
-  const head = `<div class="history-row history-head ${admin ? 'proc-admin' : ''}">${admin ? '<label class="history-check" title="Selecionar todos"><input type="checkbox" id="procSelectAll"/></label>' : ''}<span>DATA</span><span>RESPONSÁVEL</span><span>MÓDULO › ASSUNTO</span><span>DURAÇÃO</span><span>AÇÃO</span></div>`;
-  $('procTable').innerHTML = head + items.map((item) => {
-    const isOpen = procState.open.has(item.id);
-    const status = item.status === 'finalizado' ? '' : ' <span class="proc-badge">em andamento</span>';
-    const actions = [
-      `<button class="history-open" data-proc-toggle="${item.id}">${isOpen ? 'Fechar' : 'Ver registro'}</button>`,
-      item.can_open ? `<button class="history-open" data-open-attendance="${item.id}" title="Abre no Suporte IA Web, com gravações e transcrição">Abrir</button>` : '',
-      admin ? `<button class="history-open history-delete" data-delete-attendance="${item.id}" title="Excluir atendimento">Excluir</button>` : '',
-    ].join('');
-    return `<div class="history-row ${admin ? 'proc-admin' : ''} ${procState.selected.has(item.id) ? 'is-selected' : ''}">${check(item)}<b>${procLabel(item)}</b><span>${escapeHtml(item.author)}${item.mine ? ' <small>(você)</small>' : ''}</span><span class="proc-topic">${procTopic(item)}${status}</span><span>${fmtDuration(item.duration_seconds || 0)}</span><span class="history-actions">${actions}</span></div>${isOpen ? procDetailHtml(item.id) : ''}`;
-  }).join('');
+  $('procGrid').innerHTML = items.map(procCardHtml).join('');
   updateProcBulk();
 }
 function updateProcBulk() {
   if (!procState.canDelete) return;
   const count = procState.selected.size;
-  const items = procState.items;
   $('procSelectedCount').textContent = count ? `${count} selecionado${count === 1 ? '' : 's'}` : 'Nenhum selecionado';
   $('procDeleteSelected').disabled = !count;
   $('procDeleteSelected').textContent = count ? `Excluir selecionados (${count})` : 'Excluir selecionados';
+  $('procSelectAll').textContent = count && count === procState.items.length ? 'Limpar seleção' : 'Selecionar página';
   $('procDeleteAll').textContent = `Excluir todos (${fmtCount(procState.total)})`;
   $('procDeleteAll').classList.toggle('hidden', !!procState.q);
-  const all = $('procSelectAll');
-  if (all) {
-    all.checked = count > 0 && count === items.length;
-    all.indeterminate = count > 0 && count < items.length;
-  }
-  document.querySelectorAll('[data-select-attendance]').forEach((box) => box.closest('.history-row').classList.toggle('is-selected', box.checked));
+  document.querySelectorAll('[data-select-attendance]').forEach((box) => box.closest('.proc-card').classList.toggle('is-selected', box.checked));
 }
-async function toggleProcedure(id) {
-  if (procState.open.has(id)) { procState.open.delete(id); renderProcedures(); return; }
-  procState.open.add(id);
-  renderProcedures();
-  if (procState.details[id] && !procState.details[id].error) return;
-  try { procState.details[id] = await api(`/api/procedures/${encodeURIComponent(id)}`); }
-  catch (error) { procState.details[id] = { error: error.message }; }
-  renderProcedures();
+
+// ---- Janela do atendimento: gravação da tela + registro SGD ----
+function procRecordHtml(d) {
+  const question = d.sgd_question ? `<div class="proc-field"><small>DÚVIDA DO CLIENTE</small><p>${escapeHtml(d.sgd_question)}</p></div>` : '';
+  const topic = [d.sgd_module, d.sgd_subject].filter(Boolean).map(escapeHtml).join(' › ');
+  const text = d.sgd_text ? `<pre class="proc-sgd">${escapeHtml(d.sgd_text)}</pre>` : '<div class="knowledge-empty">Este atendimento ainda não tem registro SGD.</div>';
+  const actions = [
+    d.sgd_text ? '<button type="button" class="btn btn-secondary btn-mini" data-proc-copy>Copiar registro</button>' : '',
+    d.can_open ? `<button type="button" class="btn btn-quiet btn-mini" data-open-attendance="${d.id}">Abrir completo</button>` : '',
+  ].join('');
+  return `<div class="proc-meta"><span class="proc-avatar">${escapeHtml(procInitials(d.author))}</span><div><b>${escapeHtml(d.author)}</b><small>${procLabel(d)} · ${fmtDuration(d.duration_seconds || 0)}</small></div></div>
+    ${topic ? `<div class="proc-field"><small>MÓDULO › ASSUNTO</small><p>${topic}</p></div>` : ''}${question}
+    <div class="proc-field"><small>REGISTRO SGD</small></div>${text}<div class="proc-detail-actions">${actions}</div>`;
 }
-$('procTable').addEventListener('change', (event) => {
-  if (event.target.id === 'procSelectAll') {
-    const on = event.target.checked;
-    procState.selected = new Set(on ? procState.items.map((item) => item.id) : []);
-    document.querySelectorAll('[data-select-attendance]').forEach((box) => { box.checked = on; });
-  } else if (event.target.dataset.selectAttendance) {
-    const id = event.target.dataset.selectAttendance;
-    if (event.target.checked) procState.selected.add(id); else procState.selected.delete(id);
+async function openProcedure(id) {
+  procState.modalId = id;
+  procState.returnFocus = document.activeElement;
+  $('procModalTitle').textContent = 'Carregando…';
+  $('procModalInfo').textContent = '';
+  $('procModalMedia').innerHTML = '';
+  $('procModalRecord').innerHTML = '<div class="loading-line">Carregando registro…</div>';
+  $('procModal').classList.remove('hidden');
+  $('procModalClose').focus();
+  try {
+    const d = await api(`/api/procedures/${encodeURIComponent(id)}`);
+    if (procState.modalId !== id) return;
+    procState.detail = d;
+    $('procModalTitle').textContent = d.sgd_subject || 'Atendimento';
+    $('procModalInfo').textContent = d.status === 'finalizado' ? '' : 'Em andamento';
+    $('procModalMedia').innerHTML = d.screen
+      ? `<video controls playsinline preload="metadata" src="${escapeHtml(d.screen.url)}" ${d.thumb_url ? `poster="${escapeHtml(d.thumb_url)}"` : ''}></video><small class="muted">Gravação da tela · ${fmtDuration(d.screen.duration || d.duration_seconds || 0)} · ${fmtBytes(d.screen.bytes)}</small>`
+      : '<div class="proc-modal-nomedia">Este atendimento não tem gravação da tela.</div>';
+    $('procModalRecord').innerHTML = procRecordHtml(d);
+  } catch (error) {
+    $('procModalTitle').textContent = 'Atendimento';
+    $('procModalRecord').innerHTML = `<div class="loading-line">${escapeHtml(error.message)}</div>`;
   }
+}
+function closeProcedure() {
+  const modal = $('procModal');
+  if (modal.classList.contains('hidden')) return;
+  modal.querySelector('video')?.pause();
+  modal.classList.add('hidden');
+  $('procModalMedia').innerHTML = '';
+  procState.modalId = null;
+  procState.returnFocus?.focus?.();
+}
+$('procModalClose').addEventListener('click', closeProcedure);
+$('procModal').addEventListener('click', async (event) => {
+  if (event.target === $('procModal')) { closeProcedure(); return; }
+  if (event.target.closest('[data-proc-copy]')) {
+    try { await navigator.clipboard.writeText(procState.detail?.sgd_text || ''); toast('Registro copiado.', 'success'); }
+    catch (_) { toast('Não foi possível copiar. Selecione o texto e copie manualmente.', 'error'); }
+  }
+  const open = event.target.closest('[data-open-attendance]');
+  if (open) { closeProcedure(); openAttendance(open.dataset.openAttendance); }
+});
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeProcedure(); });
+
+$('procGrid').addEventListener('change', (event) => {
+  const id = event.target.dataset.selectAttendance;
+  if (!id) return;
+  if (event.target.checked) procState.selected.add(id); else procState.selected.delete(id);
   updateProcBulk();
 });
-$('procTable').addEventListener('click', async (event) => {
-  const toggle = event.target.closest('[data-proc-toggle]');
+$('procGrid').addEventListener('click', (event) => {
+  if (event.target.closest('.proc-check')) return;
   const open = event.target.closest('[data-open-attendance]');
   const del = event.target.closest('[data-delete-attendance]');
-  const copy = event.target.closest('[data-proc-copy]');
-  if (toggle) toggleProcedure(toggle.dataset.procToggle);
-  if (open) openAttendance(open.dataset.openAttendance);
+  if (open) { openAttendance(open.dataset.openAttendance); return; }
   if (del) {
     const item = procState.items.find((x) => x.id === del.dataset.deleteAttendance);
     if (item) deleteAttendance(item.id, `${procLabel(item)} (${item.author})`);
+    return;
   }
-  if (copy) {
-    try { await navigator.clipboard.writeText(procState.details[copy.dataset.procCopy]?.sgd_text || ''); toast('Registro copiado.', 'success'); }
-    catch (_) { toast('Não foi possível copiar. Selecione o texto e copie manualmente.', 'error'); }
-  }
+  const card = event.target.closest('[data-proc-card]');
+  if (card) openProcedure(card.dataset.procCard);
+});
+$('procGrid').addEventListener('keydown', (event) => {
+  const card = event.target.closest?.('[data-proc-card]');
+  if (card && event.target === card && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openProcedure(card.dataset.procCard); }
+});
+$('procSelectAll').addEventListener('click', () => {
+  const all = procState.selected.size === procState.items.length;
+  procState.selected = new Set(all ? [] : procState.items.map((item) => item.id));
+  document.querySelectorAll('[data-select-attendance]').forEach((box) => { box.checked = !all; });
+  updateProcBulk();
 });
 $('procSearch').addEventListener('input', () => {
   clearTimeout(procState.timer);
@@ -129,7 +174,6 @@ $('refreshProcedures').addEventListener('click', loadProcedures);
 // O atendimento que está sendo gravado agora não pode ser apagado.
 function capturingId() { return (state.displayStream || state.stopping) ? state.attendanceId : null; }
 function afterAttendancesDeleted(ids) {
-  ids.forEach((id) => { procState.open.delete(id); delete procState.details[id]; });
   if (state.attendanceId && ids.includes(state.attendanceId)) {
     // O atendimento aberto no Suporte IA Web deixou de existir.
     state.attendanceId = null;

@@ -1,22 +1,22 @@
 /* Base: cores, layout, barra lateral, painéis, botões, captura, SGD, login e telas pequenas. */
 
 :root {
-  --bg:#131624;
-  --panel:#191d30;
-  --panel2:#171b2c;
-  --line:#252b48;
-  --line2:#2d3558;
-  --text:#e9ebf3;
-  --muted:#8087a6;
-  --soft:#aaaec1;
+  --bg:#16181d;
+  --panel:#1d2026;
+  --panel2:#1b1d23;
+  --line:#2c3039;
+  --line2:#353a45;
+  --text:#ecedf0;
+  --muted:#898f9d;
+  --soft:#afb3bc;
   --orange:#ff7b00;
   --orange2:#FF9D06;
-  --navy:#2C3353;
+  --navy:#333742;
   --brand-red:#FF5300;
   --green:#35c99a;
   --red:#ee626c;
   --blue:#72a9ff;
-  --shadow:0 18px 48px rgba(8,9,15,.24)
+  --shadow:0 18px 48px rgba(9,10,12,.24)
 }
 
 * {
@@ -26,10 +26,10 @@
 html,body {
   margin:0;
   min-height:100%;
-  font-family:Montserrat,Inter,system-ui,-apple-system,Segoe UI,sans-serif;
+  font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;
   background:var(--bg);
   color:var(--text);
-  font-size:13px
+  font-size:14px
 }
 
 button,input,textarea,select {
@@ -58,8 +58,8 @@ button:disabled {
   width:242px;
   position:fixed;
   inset:0 auto 0 0;
-  background:#111420;
-  border-right:1px solid #20263f;
+  background:#141519;
+  border-right:1px solid #262931;
   display:flex;
   flex-direction:column;
   padding:18px 12px 12px;
@@ -81,7 +81,7 @@ button:disabled {
   place-items:center;
   background:linear-gradient(145deg,#ff8e25,#e06f05);
   color:white;
-  font-size:10px;
+  font-size:12px;
   font-weight:800;
   letter-spacing:-.8px;
   box-shadow:0 4px 20px #f97d0938
@@ -89,23 +89,23 @@ button:disabled {
 
 .sidebar-brand b,.login-brand b {
   display:block;
-  font-size:14px;
+  font-size:15px;
   color:#ffffff;
   letter-spacing:.1px
 }
 
 .sidebar-brand small,.login-brand small {
   display:block;
-  color:#7e86a6;
-  font-size:10px;
+  color:#888e9c;
+  font-size:12px;
   margin-top:2px
 }
 
 .nav-label {
-  font-size:9px;
+  font-size:11px;
   font-weight:700;
   letter-spacing:1.1px;
-  color:#6e779b;
+  color:#798090;
   padding:0 9px 10px
 }
 
@@ -117,21 +117,21 @@ button:disabled {
   width:100%;
   border:0;
   background:transparent;
-  color:#9ca1b8;
+  color:#a2a7b2;
   display:flex;
   align-items:center;
   gap:11px;
   padding:11px 11px;
   border-radius:8px;
   text-align:left;
-  font-size:12px;
+  font-size:13.5px;
   font-weight:600;
   margin:1px 0;
   transition:.15s
 }
 
 .nav-item:hover {
-  background:#1c2035;
+  background:#20232a;
   color:#ffffff
 }
 
@@ -144,8 +144,8 @@ button:disabled {
 .nav-icon {
   width:16px;
   text-align:center;
-  color:#777fa1;
-  font-size:15px
+  color:#828896;
+  font-size:16px
 }
 
 .nav-icon.orange {
@@ -154,16 +154,16 @@ button:disabled {
 
 .nav-count {
   margin-left:auto;
-  background:#222843;
-  color:#9ea3bb;
+  background:#282c34;
+  color:#a5aab4;
   padding:2px 6px;
   border-radius:10px;
-  font-size:10px
+  font-size:12px
 }
 
 .sidebar-user {
   margin-top:auto;
-  border-top:1px solid #222843;
+  border-top:1px solid #282c34;
   padding:14px 0 1px;
   display:flex;
   align-items:center;
@@ -178,7 +178,7 @@ button:disabled {
   color:white;
   display:grid;
   place-items:center;
-  font-size:10px;
+  font-size:12px;
   font-weight:800
 }
 
@@ -190,7 +190,7 @@ button:disabled {
 }
 
 .user-details b {
-  font-size:11px;
+  font-size:13px;
   white-space:nowrap;
   overflow:hidden;
   text-overflow:ellipsis;
@@ -198,15 +198,15 @@ button:disabled {
 }
 
 .user-details small {
-  font-size:9px;
-  color:#8188a8;
+  font-size:11px;
+  color:#8b919e;
   text-transform:uppercase
 }
 
 .logout-btn {
   margin-left:auto;
   border:0;
-  color:#858caa;
+  color:#8e94a1;
   background:transparent;
   font-size:18px;
   padding:4px 6px
@@ -220,12 +220,12 @@ button:disabled {
 
 .topbar {
   height:74px;
-  border-bottom:1px solid #242a45;
+  border-bottom:1px solid #2a2e37;
   display:flex;
   align-items:center;
   justify-content:space-between;
   padding:0 26px;
-  background:rgba(19,22,36,.96);
+  background:rgba(22,24,29,.96);
   position:sticky;
   top:0;
   z-index:10
@@ -233,7 +233,7 @@ button:disabled {
 
 .topbar h1 {
   margin:0 0 5px;
-  font-size:16px;
+  font-size:17px;
   font-weight:700;
   letter-spacing:-.3px
 }
@@ -241,7 +241,7 @@ button:disabled {
 .topbar p {
   margin:0;
   color:var(--muted);
-  font-size:10px
+  font-size:12px
 }
 
 .topbar-right {
@@ -251,12 +251,12 @@ button:disabled {
 }
 
 .service-badge {
-  border:1px solid #2c3355;
-  background:#191e31;
+  border:1px solid #343843;
+  background:#1e2026;
   border-radius:30px;
   padding:7px 10px;
-  color:#9399b2;
-  font-size:10px;
+  color:#9a9fab;
+  font-size:12px;
   white-space:nowrap
 }
 
@@ -265,7 +265,7 @@ button:disabled {
   width:6px;
   height:6px;
   border-radius:50%;
-  background:#626a8e;
+  background:#6d7483;
   margin-right:5px
 }
 
@@ -281,17 +281,17 @@ button:disabled {
 }
 
 .domain-chip {
-  border:1px solid #293050;
-  color:#a4a8bc;
+  border:1px solid #30353f;
+  color:#a9adb7;
   border-radius:22px;
   padding:8px 12px;
-  font-size:10px
+  font-size:12px
 }
 
 .mobile-menu {
   display:none;
   border:1px solid var(--line);
-  background:#1d2137;
+  background:#22252c;
   color:white;
   border-radius:8px;
   padding:7px 10px
@@ -309,8 +309,8 @@ button:disabled {
 }
 
 .panel,.page-card {
-  background:linear-gradient(180deg,#191d30 0%,#181c2f 100%);
-  border:1px solid #272d4b;
+  background:linear-gradient(180deg,#1d2026 0%,#1c1f25 100%);
+  border:1px solid #2e323b;
   border-radius:13px;
   box-shadow:var(--shadow);
   min-width:0
@@ -329,32 +329,32 @@ button:disabled {
 }
 
 .panel-heading h2 {
-  font-size:16px;
+  font-size:17px;
   margin:5px 0 5px;
   letter-spacing:-.35px
 }
 
 .panel-heading p {
-  font-size:10px;
+  font-size:12px;
   color:var(--muted);
   margin:0
 }
 
 .section-kicker {
-  font-size:9px;
+  font-size:11px;
   letter-spacing:1.15px;
   font-weight:800;
   color:#f98b24
 }
 
 .state-pill {
-  font-size:9px;
+  font-size:11px;
   white-space:nowrap;
   padding:6px 9px;
-  border:1px solid #323b61;
+  border:1px solid #3b404c;
   border-radius:30px;
-  color:#9ca1b7;
-  background:#1c2137
+  color:#a2a6b1;
+  background:#21242b
 }
 
 .state-pill i {
@@ -362,7 +362,7 @@ button:disabled {
 }
 
 .state-idle i {
-  background:#5f6688
+  background:#696f7e
 }
 
 .state-live {
@@ -395,7 +395,7 @@ button:disabled {
 .btn {
   border:1px solid transparent;
   border-radius:8px;
-  font-size:10px;
+  font-size:12px;
   font-weight:700;
   padding:10px 13px;
   display:inline-flex;
@@ -422,9 +422,9 @@ button:disabled {
 }
 
 .btn-secondary {
-  background:#212740;
-  border-color:#2f375c;
-  color:#d6d9e8
+  background:#272a32;
+  border-color:#383d48;
+  color:#dbdde3
 }
 
 .btn-danger {
@@ -434,9 +434,9 @@ button:disabled {
 }
 
 .btn-quiet {
-  background:#1d2137;
-  border-color:#2c3456;
-  color:#b5bace
+  background:#22252c;
+  border-color:#343944;
+  color:#bcbfc7
 }
 
 .btn-block {
@@ -445,14 +445,14 @@ button:disabled {
 }
 
 .btn-symbol {
-  font-size:11px
+  font-size:13px
 }
 
 .capture-meta {
   display:flex;
   align-items:center;
   gap:20px;
-  border-bottom:1px solid #272d4b;
+  border-bottom:1px solid #2e323b;
   padding:1px 0 13px;
   margin-bottom:13px
 }
@@ -464,18 +464,18 @@ button:disabled {
 }
 
 .meta-item span {
-  font-size:9px;
-  color:#7981a2
+  font-size:11px;
+  color:#838998
 }
 
 .meta-item b {
-  font-size:13px;
+  font-size:14px;
   font-variant-numeric:tabular-nums
 }
 
 .save-video-check {
-  font-size:9px;
-  color:#9ba0b8;
+  font-size:11px;
+  color:#a2a6b1;
   margin-left:auto;
   display:flex;
   align-items:center;
@@ -494,8 +494,8 @@ button:disabled {
 }
 
 .status-card {
-  background:#16192a;
-  border:1px solid #252c49;
+  background:#1a1c21;
+  border:1px solid #2c3039;
   border-radius:8px;
   padding:9px 10px;
   display:flex;
@@ -505,8 +505,8 @@ button:disabled {
 }
 
 .status-icon {
-  color:#7d84a5;
-  font-size:15px;
+  color:#878d9b;
+  font-size:16px;
   width:18px;
   text-align:center
 }
@@ -519,12 +519,12 @@ button:disabled {
 }
 
 .status-card small {
-  font-size:9px;
-  color:#8d92aa
+  font-size:11px;
+  color:#9398a4
 }
 
 .status-card b {
-  font-size:9px;
+  font-size:11px;
   letter-spacing:.3px
 }
 
@@ -533,7 +533,7 @@ button:disabled {
 }
 
 .status-off {
-  color:#727a9d
+  color:#7d8392
 }
 
 .status-dot {
@@ -541,7 +541,7 @@ button:disabled {
   width:6px;
   height:6px;
   border-radius:50%;
-  background:#515875;
+  background:#5a5f6c;
   flex:none
 }
 
@@ -559,19 +559,19 @@ button:disabled {
 }
 
 .subheading b {
-  font-size:10px;
-  color:#dcdfeb
+  font-size:12px;
+  color:#e0e2e7
 }
 
 .subheading>span,.subheading small {
-  color:#7a81a2;
-  font-size:9px
+  color:#848a98;
+  font-size:11px
 }
 
 .screen-preview {
   height:174px;
-  border:1px dashed #343d65;
-  background:#121522;
+  border:1px dashed #3d4350;
+  background:#15171b;
   border-radius:9px;
   overflow:hidden;
   display:grid;
@@ -583,12 +583,12 @@ button:disabled {
   width:100%;
   height:100%;
   object-fit:contain;
-  background:#0e101b
+  background:#101215
 }
 
 .preview-placeholder {
   text-align:center;
-  color:#767d9f;
+  color:#808695;
   padding:15px;
   display:flex;
   align-items:center;
@@ -599,28 +599,28 @@ button:disabled {
 .preview-icon {
   width:36px;
   height:36px;
-  border:1px solid #2f375c;
+  border:1px solid #383d48;
   border-radius:9px;
   display:grid;
   place-items:center;
-  color:#adb2c8;
+  color:#b4b8c1;
   font-size:18px
 }
 
 .preview-placeholder b {
-  font-size:10px;
-  color:#b6bacb
+  font-size:12px;
+  color:#bbbec6
 }
 
 .preview-placeholder span {
-  font-size:9px;
+  font-size:11px;
   max-width:330px;
   line-height:1.5
 }
 
 .capture-hint {
-  font-size:9px;
-  color:#727a9d;
+  font-size:11px;
+  color:#7d8392;
   padding:8px 2px 0
 }
 
@@ -637,7 +637,7 @@ button:disabled {
 .audio-source {
   border:1px solid #20443d;
   border-radius:9px;
-  background:linear-gradient(90deg,#10241f,#16192a);
+  background:linear-gradient(90deg,#10241f,#1a1c21);
   padding:10px
 }
 
@@ -660,7 +660,7 @@ button:disabled {
 }
 
 .audio-label b {
-  font-size:9px;
+  font-size:11px;
   color:#65d5a8;
   letter-spacing:.35px
 }
@@ -670,8 +670,8 @@ button:disabled {
 }
 
 .audio-label small {
-  font-size:9px;
-  color:#9196af
+  font-size:11px;
+  color:#979da9
 }
 
 .audio-indicator {
@@ -691,15 +691,15 @@ button:disabled {
 
 .mini-pill {
   margin-left:auto;
-  font-size:8px;
+  font-size:10px;
   padding:4px 7px;
   border-radius:20px;
   letter-spacing:.3px
 }
 
 .muted-pill {
-  color:#9a9eb2;
-  background:#212741
+  color:#9ea3ae;
+  background:#272b33
 }
 
 .active-pill {
@@ -714,8 +714,8 @@ button:disabled {
 .transcript-list {
   height:172px;
   overflow:auto;
-  background:#141726;
-  border:1px solid #252c49;
+  background:#17191e;
+  border:1px solid #2c3039;
   border-radius:8px;
   padding:10px;
   margin-bottom:12px
@@ -730,21 +730,21 @@ button:disabled {
   flex-direction:column;
   gap:6px;
   text-align:center;
-  color:#6e779b
+  color:#798090
 }
 
 .empty-state>span {
   font-size:18px;
-  color:#b2b6c9
+  color:#b8bbc3
 }
 
 .empty-state b {
-  font-size:10px;
-  color:#b5b9cb
+  font-size:12px;
+  color:#babec6
 }
 
 .empty-state small {
-  font-size:9px;
+  font-size:11px;
   max-width:270px;
   line-height:1.5
 }
@@ -758,7 +758,7 @@ button:disabled {
   grid-template-columns:43px minmax(0,1fr);
   gap:7px;
   padding:6px 2px;
-  border-bottom:1px solid #222741
+  border-bottom:1px solid #282b33
 }
 
 .transcript-line:last-child {
@@ -766,8 +766,8 @@ button:disabled {
 }
 
 .transcript-time {
-  font-size:9px;
-  color:#71799c;
+  font-size:11px;
+  color:#7c8291;
   font-variant-numeric:tabular-nums;
   padding-top:2px
 }
@@ -777,7 +777,7 @@ button:disabled {
 }
 
 .speaker {
-  font-size:8px;
+  font-size:10px;
   letter-spacing:.55px;
   font-weight:800;
   display:block;
@@ -793,32 +793,32 @@ button:disabled {
 }
 
 .transcript-text {
-  font-size:10px;
+  font-size:12px;
   line-height:1.55;
-  color:#d5d8e7;
+  color:#d9dce3;
   overflow-wrap:anywhere
 }
 
 .notes-label {
-  font-size:9px;
-  color:#aeb3c7;
+  font-size:11px;
+  color:#b4b8c1;
   display:block;
   margin-bottom:6px
 }
 
 .notes-label small {
-  color:#6c7499
+  color:#777e8e
 }
 
 .notes-area,.sgd-output {
   width:100%;
   resize:vertical;
-  background:#141726;
-  border:1px solid #2b3354;
+  background:#17191e;
+  border:1px solid #333742;
   border-radius:8px;
   color:#dce5ef;
   padding:10px;
-  font-size:10px;
+  font-size:12px;
   line-height:1.6;
   outline:none
 }
@@ -829,15 +829,15 @@ button:disabled {
 }
 
 .notes-area::placeholder,.sgd-output::placeholder {
-  color:#636b8e
+  color:#6e7483
 }
 
 .ai-step {
   display:flex;
   align-items:center;
   gap:9px;
-  background:#16192a;
-  border:1px solid #272e4d;
+  background:#1a1c21;
+  border:1px solid #2e333c;
   border-radius:9px;
   padding:10px;
   margin-bottom:10px
@@ -851,7 +851,7 @@ button:disabled {
   color:#fba351;
   display:grid;
   place-items:center;
-  font-size:10px;
+  font-size:12px;
   font-weight:800;
   flex:none
 }
@@ -864,24 +864,24 @@ button:disabled {
 }
 
 .step-copy b {
-  font-size:10px
+  font-size:12px
 }
 
 .step-copy small {
-  font-size:8px;
-  color:#7e85a5;
+  font-size:10px;
+  color:#888e9b;
   line-height:1.45
 }
 
 .ai-step button {
   margin-left:auto;
-  font-size:9px;
+  font-size:11px;
   padding:8px 10px
 }
 
 .analysis-result {
-  background:#151929;
-  border:1px solid #262c49;
+  background:#191b20;
+  border:1px solid #2c303a;
   border-radius:8px;
   min-height:127px;
   max-height:290px;
@@ -897,7 +897,7 @@ button:disabled {
 
 .analysis-field b {
   display:block;
-  font-size:9px;
+  font-size:11px;
   color:#fba452;
   letter-spacing:.4px;
   margin-bottom:3px;
@@ -905,8 +905,8 @@ button:disabled {
 }
 
 .analysis-field p,.analysis-field ul {
-  font-size:9px;
-  color:#cbcfe0;
+  font-size:11px;
+  color:#d0d3db;
   line-height:1.55;
   margin:0;
   padding-left:0
@@ -921,18 +921,18 @@ button:disabled {
 }
 
 .knowledge-section {
-  border:1px solid #272d4b;
+  border:1px solid #2e323b;
   border-radius:9px;
   padding:11px;
   margin-bottom:15px;
-  background:#161a2c
+  background:#1a1d22
 }
 
 .source-count {
-  font-size:8px;
-  color:#8d92aa;
-  background:#212740;
-  border:1px solid #2f375c;
+  font-size:10px;
+  color:#9398a4;
+  background:#272a32;
+  border:1px solid #383d48;
   padding:4px 7px;
   border-radius:20px;
   white-space:nowrap
@@ -949,13 +949,13 @@ button:disabled {
 }
 
 .knowledge-section .subheading small {
-  font-size:8px;
-  color:#737a9d
+  font-size:10px;
+  color:#7d8493
 }
 
 .knowledge-empty {
-  font-size:9px;
-  color:#737a9d;
+  font-size:11px;
+  color:#7d8493;
   line-height:1.5;
   padding:14px 5px;
   text-align:center
@@ -967,8 +967,8 @@ button:disabled {
 }
 
 .article-card {
-  background:#1b2035;
-  border:1px solid #2d3456;
+  background:#20232a;
+  border:1px solid #343944;
   border-radius:7px;
   padding:9px
 }
@@ -981,26 +981,26 @@ button:disabled {
 }
 
 .article-card b {
-  font-size:9px;
-  color:#d8dbe9
+  font-size:11px;
+  color:#dcdfe5
 }
 
 .relevance {
-  font-size:8px;
+  font-size:10px;
   color:#68d7ae;
   white-space:nowrap
 }
 
 .article-card p {
-  font-size:8px;
-  color:#949ab2;
+  font-size:10px;
+  color:#9ba0ab;
   line-height:1.5;
   margin:5px 0
 }
 
 .article-card a {
   color:#fba350;
-  font-size:8px;
+  font-size:10px;
   text-decoration:none
 }
 
@@ -1009,15 +1009,15 @@ button:disabled {
 }
 
 .article-source {
-  font-size:8px;
-  color:#6c7499
+  font-size:10px;
+  color:#777e8e
 }
 
 .sgd-section {
-  border:1px solid #31395f;
+  border:1px solid #3a3f4b;
   border-radius:10px;
   padding:11px;
-  background:#191d30
+  background:#1d2026
 }
 
 .sgd-header {
@@ -1028,26 +1028,26 @@ button:disabled {
 }
 
 .sgd-header h3 {
-  font-size:12px;
+  font-size:13.5px;
   margin:5px 0 0
 }
 
 .sgd-header .section-kicker {
-  font-size:8px
+  font-size:10px
 }
 
 .btn-generate {
   width:100%;
   padding:11px;
   margin-bottom:9px;
-  font-size:10px
+  font-size:12px
 }
 
 .sgd-output {
   height:226px;
   min-height:160px;
-  font-size:10px;
-  color:#e0e3ef
+  font-size:12px;
+  color:#e4e6eb
 }
 
 .sgd-actions {
@@ -1058,7 +1058,7 @@ button:disabled {
 }
 
 .sgd-actions .btn {
-  font-size:9px;
+  font-size:11px;
   padding:8px 10px
 }
 
@@ -1069,7 +1069,7 @@ button:disabled {
   border-radius:7px;
   padding:9px;
   color:#bdebd6;
-  font-size:9px;
+  font-size:11px;
   line-height:1.5
 }
 
@@ -1080,8 +1080,8 @@ button:disabled {
 }
 
 .bottom-note {
-  font-size:9px;
-  color:#727a9d;
+  font-size:11px;
+  color:#7d8392;
   padding:13px 5px
 }
 
@@ -1108,7 +1108,7 @@ button:disabled {
 }
 
 .page-card p {
-  font-size:10px;
+  font-size:12px;
   color:var(--muted);
   margin:0;
   line-height:1.6
@@ -1123,39 +1123,39 @@ button:disabled {
   grid-template-columns:1.2fr 1fr .8fr .8fr auto;
   gap:12px;
   align-items:center;
-  border-top:1px solid #272d4b;
+  border-top:1px solid #2e323b;
   padding:12px 5px;
-  font-size:10px;
+  font-size:12px;
   min-width:660px
 }
 
 .history-head {
-  color:#8087a7;
-  font-size:9px;
+  color:#8a909d;
+  font-size:11px;
   font-weight:700
 }
 
 .history-row b {
-  font-size:10px
+  font-size:12px
 }
 
 .history-row small {
-  color:#8389a8
+  color:#8c929f
 }
 
 .history-open {
-  border:1px solid #343d65;
-  background:#212740;
-  color:#dbdeeb;
+  border:1px solid #3d4350;
+  background:#272a32;
+  color:#dfe1e7;
   border-radius:6px;
   padding:7px 9px;
-  font-size:9px
+  font-size:11px
 }
 
 .admin-tag {
   background:#392716;
   color:#fba85a;
-  font-size:8px;
+  font-size:10px;
   font-weight:800;
   padding:6px 8px;
   border-radius:20px
@@ -1171,25 +1171,25 @@ button:disabled {
   display:flex;
   flex-direction:column;
   gap:6px;
-  color:#c6cadc;
-  font-size:10px;
+  color:#cbced7;
+  font-size:12px;
   font-weight:600
 }
 
 .settings-grid input,.user-create-row input,.user-create-row select,.import-row input {
-  background:#141726;
-  border:1px solid #2d3456;
-  color:#e3e5f0;
+  background:#17191e;
+  border:1px solid #343944;
+  color:#e6e8ed;
   padding:10px;
   border-radius:7px;
   outline:none;
-  font-size:10px;
+  font-size:12px;
   min-width:0
 }
 
 .field-help {
-  font-size:8px;
-  color:#777ea0;
+  font-size:10px;
+  color:#818796;
   font-weight:400
 }
 
@@ -1203,7 +1203,7 @@ button:disabled {
 }
 
 .transcript-interim .transcript-text {
-  color:#8a90a8;
+  color:#9095a2;
   font-style:italic
 }
 
@@ -1249,17 +1249,17 @@ button:disabled {
 .central-link-row input {
   flex:1;
   min-width:0;
-  background:#141726;
-  border:1px solid #2d3456;
-  color:#e3e5f0;
+  background:#17191e;
+  border:1px solid #343944;
+  color:#e6e8ed;
   padding:8px 9px;
   border-radius:7px;
   outline:none;
-  font-size:9px
+  font-size:11px
 }
 
 .central-link-row .btn {
-  font-size:9px;
+  font-size:11px;
   padding:8px 10px
 }
 
@@ -1277,7 +1277,7 @@ button:disabled {
   border:1px solid #5a3d22;
   border-radius:7px;
   padding:7px 9px;
-  font-size:9px
+  font-size:11px
 }
 
 .central-link-item b {
@@ -1298,9 +1298,9 @@ button:disabled {
 .central-link-item button {
   border:0;
   background:transparent;
-  color:#9a9fb5;
+  color:#a0a4af;
   cursor:pointer;
-  font-size:12px;
+  font-size:13.5px;
   padding:0 2px
 }
 
@@ -1314,15 +1314,15 @@ button:disabled {
   display:flex;
   flex-direction:column;
   gap:4px;
-  color:#c6cadc;
-  font-size:10px;
+  color:#cbced7;
+  font-size:12px;
   font-weight:600
 }
 
 .central-import-results {
   display:grid;
   gap:4px;
-  font-size:9px
+  font-size:11px
 }
 
 .central-import-results .ok {
@@ -1341,22 +1341,22 @@ button:disabled {
   display:flex;
   align-items:center;
   gap:9px;
-  background:#16192a;
-  border:1px solid #272e4d;
+  background:#1a1c21;
+  border:1px solid #2e333c;
   border-radius:8px;
   padding:9px 10px;
   margin-bottom:8px
 }
 
 .sgd-topic b {
-  font-size:10px;
+  font-size:12px;
   color:#e6edf5;
   line-height:1.4
 }
 
 .module-tag {
   flex:none;
-  font-size:8px;
+  font-size:10px;
   font-weight:700;
   color:#fba554;
   background:#392614;
@@ -1382,8 +1382,8 @@ button:disabled {
 }
 
 .sgd-field-head label,.sgd-output-label {
-  font-size:9px;
-  color:#9a9fb5;
+  font-size:11px;
+  color:#a0a4af;
   font-weight:600
 }
 
@@ -1393,18 +1393,18 @@ button:disabled {
 }
 
 .btn-mini {
-  font-size:8px;
+  font-size:10px;
   padding:5px 8px
 }
 
 .sgd-input {
   width:100%;
-  background:#141726;
-  border:1px solid #2b3354;
+  background:#17191e;
+  border:1px solid #333742;
   border-radius:7px;
   color:#e3eaf2;
   padding:9px 10px;
-  font-size:10px;
+  font-size:12px;
   line-height:1.55;
   outline:none;
   resize:vertical
@@ -1427,7 +1427,7 @@ button:disabled {
 
 .settings-divider {
   height:1px;
-  background:#293150;
+  background:#30353f;
   margin:20px 0
 }
 
@@ -1437,7 +1437,7 @@ button:disabled {
 }
 
 .compact-head h3 {
-  font-size:12px;
+  font-size:13.5px;
   margin:0 0 5px
 }
 
@@ -1458,8 +1458,8 @@ button:disabled {
 }
 
 .muted {
-  font-size:9px;
-  color:#8087a7
+  font-size:11px;
+  color:#8a909d
 }
 
 .users-list {
@@ -1470,10 +1470,10 @@ button:disabled {
 }
 
 .user-chip {
-  font-size:9px;
-  border:1px solid #2f375b;
-  background:#1d2137;
-  color:#b8bdd1;
+  font-size:11px;
+  border:1px solid #373c48;
+  background:#22252c;
+  color:#bfc2ca;
   padding:7px 9px;
   border-radius:20px
 }
@@ -1487,14 +1487,14 @@ button:disabled {
 }
 
 .security-callout b {
-  font-size:10px;
+  font-size:12px;
   color:#fbab60
 }
 
 .security-callout p {
   margin-top:6px;
   color:#bfad94;
-  font-size:9px;
+  font-size:11px;
   line-height:1.6
 }
 
@@ -1509,8 +1509,8 @@ button:disabled {
 
 .guide-card ol {
   padding-left:18px;
-  color:#c2c6d7;
-  font-size:10px;
+  color:#c5cad4;
+  font-size:12px;
   line-height:1.9
 }
 
@@ -1521,8 +1521,8 @@ button:disabled {
 
 .loading-line {
   padding:25px;
-  color:#848ba9;
-  font-size:10px
+  color:#8d93a0;
+  font-size:12px
 }
 
 .toast-host {
@@ -1536,13 +1536,13 @@ button:disabled {
 
 .toast {
   max-width:380px;
-  background:#20263f;
-  border:1px solid #3b415e;
+  background:#262931;
+  border:1px solid #3d4350;
   color:#e4ecf5;
   padding:11px 14px;
   border-radius:8px;
   box-shadow:var(--shadow);
-  font-size:10px;
+  font-size:12px;
   line-height:1.5;
   animation:toastin .2s ease
 }
@@ -1571,14 +1571,14 @@ button:disabled {
   min-height:100vh;
   display:grid;
   grid-template-columns:minmax(0,1.05fr) minmax(420px,.95fr);
-  background:#121523
+  background:#15171c
 }
 
 .login-art {
   position:relative;
   overflow:hidden;
   min-height:100vh;
-  background:radial-gradient(ellipse at 80% 22%,#41270e 0%,transparent 42%),linear-gradient(145deg,#191d30,#111422);
+  background:radial-gradient(ellipse at 80% 22%,#41270e 0%,transparent 42%),linear-gradient(145deg,#1d2026,#14161b);
   padding:36px 48px;
   display:flex;
   flex-direction:column
@@ -1600,7 +1600,7 @@ button:disabled {
 .eyebrow {
   display:block;
   color:#fa9a41;
-  font-size:9px;
+  font-size:11px;
   font-weight:800;
   letter-spacing:1.4px
 }
@@ -1610,7 +1610,7 @@ button:disabled {
   line-height:1.15;
   letter-spacing:-1.8px;
   margin:18px 0;
-  color:#f2f3f8
+  color:#f4f4f6
 }
 
 .login-message h1 em {
@@ -1619,16 +1619,16 @@ button:disabled {
 }
 
 .login-message p {
-  color:#969bb1;
+  color:#9ba0ac;
   max-width:430px;
-  font-size:12px;
+  font-size:13.5px;
   line-height:1.7
 }
 
 .login-foot {
   z-index:1;
-  color:#61698b;
-  font-size:9px
+  color:#6b7281;
+  font-size:11px
 }
 
 .login-orbit {
@@ -1668,23 +1668,23 @@ button:disabled {
 
 .login-card>p {
   margin:0 0 27px;
-  font-size:11px
+  font-size:13px
 }
 
 .login-card label {
   display:flex;
   flex-direction:column;
   gap:7px;
-  font-size:10px;
+  font-size:12px;
   font-weight:600;
-  color:#cbcfdf;
+  color:#cfd3db;
   margin-bottom:15px
 }
 
 .login-card input {
   height:43px;
-  background:#181c2f;
-  border:1px solid #2d3557;
+  background:#1c1f25;
+  border:1px solid #353a45;
   border-radius:7px;
   color:#f0f4f8;
   padding:0 12px;
@@ -1692,7 +1692,7 @@ button:disabled {
 }
 
 .login-card input::placeholder {
-  color:#5f6688
+  color:#696f7e
 }
 
 .login-card .btn {
@@ -1701,9 +1701,9 @@ button:disabled {
 
 .login-security {
   display:block;
-  color:#747c9f;
+  color:#7f8594;
   text-align:center;
-  font-size:9px;
+  font-size:11px;
   margin-top:17px
 }
 
@@ -1720,7 +1720,7 @@ button:disabled {
 }
 
 .form-error {
-  font-size:9px;
+  font-size:11px;
   color:#ff8b91;
   margin:0 0 10px
 }
@@ -1733,7 +1733,7 @@ button:disabled {
 }
 
 .mobile-brand b {
-  font-size:13px
+  font-size:14px
 }
 @media(max-width:1250px) {
   .workspace-grid {
@@ -1771,10 +1771,10 @@ button:disabled {
     padding:0 13px
   }
   .topbar h1 {
-    font-size:14px
+    font-size:15px
   }
   .topbar p {
-    font-size:9px;
+    font-size:11px;
     max-width:65vw;
     overflow:hidden;
     text-overflow:ellipsis;
@@ -1784,7 +1784,7 @@ button:disabled {
     gap:5px
   }
   .service-badge {
-    font-size:8px;
+    font-size:10px;
     padding:6px 7px
   }
   .domain-chip {
@@ -1800,7 +1800,7 @@ button:disabled {
     padding:13px 11px
   }
   .panel-heading h2 {
-    font-size:14px
+    font-size:15px
   }
   .panel-heading p {
     max-width:230px;
@@ -1809,7 +1809,7 @@ button:disabled {
   .capture-actions .btn {
     flex:1;
     padding:10px 7px;
-    font-size:9px
+    font-size:11px
   }
   .capture-meta {
     gap:12px
@@ -1871,15 +1871,15 @@ button:disabled {
 
 .versions-panel {
   margin-top:9px;
-  border-top:1px solid #2c3456;
+  border-top:1px solid #343944;
   padding-top:8px;
   display:grid;
   gap:7px
 }
 
 .version-item {
-  background:#151929;
-  border:1px solid #2b3253;
+  background:#191b20;
+  border:1px solid #323741;
   border-radius:7px;
   padding:8px
 }
@@ -1888,14 +1888,14 @@ button:disabled {
   display:flex;
   justify-content:space-between;
   gap:8px;
-  color:#9aa0b8;
-  font-size:8px;
+  color:#a1a6b1;
+  font-size:10px;
   margin-bottom:5px
 }
 
 .version-item pre {
   font:9px/1.5 Inter, sans-serif;
-  color:#cbcfdf;
+  color:#cfd3db;
   white-space:pre-wrap;
   max-height:90px;
   overflow:auto;
@@ -1904,10 +1904,10 @@ button:disabled {
 
 .version-item button {
   margin-top:6px;
-  border:1px solid #343d65;
+  border:1px solid #3d4350;
   border-radius:5px;
-  background:#20253e;
-  color:#d8dbea;
+  background:#262931;
+  color:#dddfe5;
   padding:5px 7px;
-  font-size:8px
+  font-size:10px
 }

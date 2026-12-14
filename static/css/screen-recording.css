@@ -5,12 +5,12 @@
    ============================================================ */
 .rec-thumb{
   position:absolute;inset:0;display:flex;align-items:center;gap:16px;padding:14px 16px;
-  background:radial-gradient(120% 140% at 0% 0%,#1a1108 0%,#121522 55%);
+  background:radial-gradient(120% 140% at 0% 0%,#1a1108 0%,#15171b 55%);
 }
 .rec-thumb.hidden{display:none}
 .rec-thumb-media{
-  position:relative;flex:none;height:100%;max-height:150px;aspect-ratio:16/9;padding:0;border:1px solid #2f375c;
-  border-radius:10px;overflow:hidden;background:#0e101b;box-shadow:0 10px 28px -10px #08090f;
+  position:relative;flex:none;height:100%;max-height:150px;aspect-ratio:16/9;padding:0;border:1px solid #383d48;
+  border-radius:10px;overflow:hidden;background:#101215;box-shadow:0 10px 28px -10px #090a0c;
   transition:transform .18s,border-color .18s,box-shadow .18s;
 }
 .rec-thumb-media:hover{transform:translateY(-1px);border-color:#f97d0980;box-shadow:0 14px 30px -10px #f97d093d}
@@ -26,15 +26,15 @@
 }
 .rec-thumb-media:hover .rec-thumb-play svg{transform:scale(1.08)}
 .rec-thumb-duration{
-  position:absolute;right:6px;bottom:6px;font-size:10px;font-variant-numeric:tabular-nums;
+  position:absolute;right:6px;bottom:6px;font-size:12px;font-variant-numeric:tabular-nums;
   color:#ffffff;background:#08090fbb;padding:2px 6px;border-radius:5px;letter-spacing:.2px;
 }
 .rec-thumb-info{display:flex;flex-direction:column;gap:4px;min-width:0}
-.rec-thumb-info small{font-size:8.5px;font-weight:700;letter-spacing:1px;color:var(--orange2)}
-.rec-thumb-info b{font-size:12px;color:#e9ebf3}
-.rec-thumb-info > span{font-size:10px;color:#9196af}
+.rec-thumb-info small{font-size:10.5px;font-weight:700;letter-spacing:1px;color:var(--orange2)}
+.rec-thumb-info b{font-size:13.5px;color:#ecedf0}
+.rec-thumb-info > span{font-size:12px;color:#979da9}
 .rec-thumb-status{display:flex;align-items:center;gap:6px}
-.rec-thumb-status::before{content:"";width:6px;height:6px;border-radius:50%;background:#515875;flex:none}
+.rec-thumb-status::before{content:"";width:6px;height:6px;border-radius:50%;background:#5a5f6c;flex:none}
 .rec-thumb-status.ok{color:#60dbad}
 .rec-thumb-status.ok::before{background:var(--green);box-shadow:0 0 8px #36c99a}
 .rec-thumb-status.busy::before{background:var(--orange);animation:apPulse 1.2s ease-in-out infinite}
@@ -43,7 +43,7 @@
 .rec-thumb-actions{display:flex;gap:7px;margin-top:6px;flex-wrap:wrap}
 .rec-btn{
   display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:8px;
-  font-size:10.5px;font-weight:600;text-decoration:none;color:#c9ccdc;background:#ffffff0a;
+  font-size:12.5px;font-weight:600;text-decoration:none;color:#ccd0d9;background:#ffffff0a;
   border:1px solid #ffffff17;transition:background .15s,border-color .15s,color .15s;
 }
 .rec-btn:hover{background:#ffffff14;border-color:#ffffff2a;color:#ffffff}
@@ -65,18 +65,18 @@
 }
 .video-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line)}
 .video-modal-head>div{display:flex;align-items:baseline;gap:10px;min-width:0}
-.video-modal-head b{font-size:13px;color:#ffffff}
-.video-modal-head span{font-size:10.5px;color:var(--muted)}
-.video-modal-close{width:30px;height:30px;border-radius:8px;border:1px solid var(--line2);background:transparent;color:#aaaec1;font-size:13px}
+.video-modal-head b{font-size:14px;color:#ffffff}
+.video-modal-head span{font-size:12.5px;color:var(--muted)}
+.video-modal-close{width:30px;height:30px;border-radius:8px;border:1px solid var(--line2);background:transparent;color:#afb3bc;font-size:14px}
 .video-modal-close:hover{color:#ffffff;background:#ffffff10}
-.video-modal video{width:100%;aspect-ratio:16/9;max-height:calc(100vh - 140px);object-fit:contain;background:#08090f;display:block}
+.video-modal video{width:100%;aspect-ratio:16/9;max-height:calc(100vh - 140px);object-fit:contain;background:#090a0c;display:block}
 @keyframes vmFade{from{opacity:0}to{opacity:1}}
 @keyframes vmRise{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.video-modal,.video-modal-box,.rec-thumb-status.busy::before{animation:none}}
 @media(max-width:760px){
   .rec-thumb{gap:12px;padding:10px}
   .rec-thumb-media{max-height:96px}
-  .rec-thumb-info b{font-size:11px}
+  .rec-thumb-info b{font-size:13px}
 }
 
 /* ============================================================
@@ -85,14 +85,14 @@
 .video-options{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;gap:5px}
 .video-options .save-video-check{margin-left:0}
 .video-quality{display:flex;align-items:center;gap:7px}
-.video-quality label{font-size:9px;color:#7981a2}
+.video-quality label{font-size:11px;color:#838998}
 .video-quality select{
   appearance:none;-webkit-appearance:none;height:24px;padding:0 24px 0 9px;border-radius:7px;
-  font-size:10px;color:#dcdfeb;background:#171b2c url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%238491a2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 7px center/10px;
+  font-size:12px;color:#e0e2e7;background:#1b1d23 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%238491a2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 7px center/10px;
   border:1px solid var(--line2);cursor:pointer;transition:border-color .15s;
 }
-.video-quality select:hover:not(:disabled){border-color:#343d65}
+.video-quality select:hover:not(:disabled){border-color:#3d4350}
 .video-quality select:focus-visible{outline:2px solid var(--orange);outline-offset:1px}
 .video-quality select:disabled{opacity:.5;cursor:not-allowed}
 .video-options.is-off .video-quality,.video-options.is-off .video-estimate{opacity:.4}
-.video-estimate{font-size:9px;color:#7981a2;font-variant-numeric:tabular-nums}
+.video-estimate{font-size:11px;color:#838998;font-variant-numeric:tabular-nums}

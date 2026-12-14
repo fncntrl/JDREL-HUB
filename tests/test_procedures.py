@@ -1,7 +1,18 @@
 """Base de Procedimentos: histórico de toda a equipe.
 
-Atendimento encerrado aparece para todos (só o registro SGD); gravações e
-transcrição continuam do dono e do administrador; excluir é só do admin."""
+Atendimento encerrado aparece para todos, com o registro SGD e a gravação da
+tela; áudios e transcrição continuam do dono e do administrador; excluir é só
+do admin."""
+
+import base64
+
+PNG_1PX = "data:image/png;base64," + base64.b64encode(
+    bytes.fromhex(
+        "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+        "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082"
+    )
+).decode()
+WEBM = b"\x1aE\xdf\xa3" + b"v" * 200
 
 
 def _encerrado(client, attendance, subject="Folha - Recálculo de férias", text="1. Recalculei as férias."):
@@ -99,6 +110,57 @@ def test_tela_sem_historico_e_artigos_so_no_admin():
     html = (Path(__file__).resolve().parent.parent / "static" / "index.html").read_text(encoding="utf-8")
     assert 'data-view="history"' not in html and 'id="historyView"' not in html
     knowledge_view = html.split('id="knowledgeView"', 1)[1].split("</section>", 1)[0]
-    assert 'id="procTable"' in knowledge_view and 'id="kbModules"' not in knowledge_view
+    assert 'id="procGrid"' in knowledge_view and 'id="kbModules"' not in knowledge_view
     admin_pane = html.split('data-admin-pane="knowledge"', 1)[1]
     assert 'id="kbModules"' in admin_pane
+
+
+def test_gravacao_da_tela_para_a_equipe(attendance, make_user):
+    _, tech_a = make_user()
+    _, tech_b = make_user()
+    attendance_id = attendance(client=tech_a)
+    up = tech_a.post(
+        f"/api/attendances/{attendance_id}/files/screen_recording",
+        files={"file": ("tela.webm", WEBM, "video/webm")},
+        data={"duration": "12"},
+    )
+    assert up.status_code == 200, up.text
+    assert tech_a.post(f"/api/attendances/{attendance_id}/frames", json={"frames": [{"second": 1, "data_url": PNG_1PX}]}).status_code == 200
+    tech_a.post(
+        f"/api/attendances/{attendance_id}/files/audio_cliente",
+        files={"file": ("a.webm", WEBM, "audio/webm")},
+    )
+
+    # Em andamento: colega ainda não vê nada.
+    assert tech_b.get(f"/api/procedures/{attendance_id}/screen").status_code == 403
+    assert tech_b.get(f"/api/procedures/{attendance_id}/thumb").status_code == 403
+
+    assert tech_a.post(f"/api/attendances/{attendance_id}/finish", json={}).status_code == 200
+
+    item = next(i for i in _ids(tech_b)["items"] if i["id"] == attendance_id)
+    assert item["has_screen"] and item["has_thumb"]
+    detail = tech_b.get(f"/api/procedures/{attendance_id}").json()
+    assert detail["screen"]["url"] == f"/api/procedures/{attendance_id}/screen"
+    assert detail["thumb_url"]
+
+    screen = tech_b.get(f"/api/procedures/{attendance_id}/screen")
+    assert screen.status_code == 200 and screen.content == WEBM
+    assert screen.headers["content-type"].startswith("video/webm")
+    assert screen.headers["content-security-policy"] == "sandbox"
+    thumb = tech_b.get(f"/api/procedures/{attendance_id}/thumb")
+    assert thumb.status_code == 200 and thumb.headers["content-type"] == "image/png"
+
+    # O áudio continua só do dono (e do admin).
+    assert tech_b.get(f"/api/attendances/{attendance_id}/media/audio_cliente").status_code == 403
+    assert tech_a.get(f"/api/attendances/{attendance_id}/media/audio_cliente").status_code == 200
+
+
+def test_sem_gravacao_da_tela(attendance, make_user):
+    _, tech_a = make_user()
+    _, tech_b = make_user()
+    attendance_id = _encerrado(tech_a, attendance)
+    item = next(i for i in _ids(tech_b)["items"] if i["id"] == attendance_id)
+    assert not item["has_screen"] and not item["has_thumb"]
+    assert tech_b.get(f"/api/procedures/{attendance_id}").json()["screen"] is None
+    assert tech_b.get(f"/api/procedures/{attendance_id}/screen").status_code == 404
+    assert tech_b.get(f"/api/procedures/{attendance_id}/thumb").status_code == 404
