@@ -3,10 +3,9 @@
 from jdrel.services.central import upsert_central_doc
 
 REGISTRO = (
-    "Cliente relatou que o Agente de Comunicação estava parado.\n"
-    "Procedimentos realizados:\n"
-    "1. Reiniciei o Agente de Comunicação no servidor.\n"
-    "2. Confirmei com o cliente que o envio voltou a funcionar."
+    "Conforme conversamos, o Agente de Comunicação estava parado. "
+    "Reiniciei o agente no servidor e, depois disso, você reenviou um "
+    "arquivo e o envio saiu normalmente."
 )
 
 
@@ -80,5 +79,19 @@ def test_regras_do_registro_em_primeira_pessoa():
 
     rules = sgd_instructions("normal")
     assert "PRIMEIRA PESSOA" in rules
-    assert "Procedimentos realizados:" in rules
-    assert "Resultado não confirmado durante o atendimento" in rules
+    # O registro é a resposta do técnico ao cliente, falando com ele.
+    assert "RESPOSTA DO TÉCNICO AO CLIENTE" in rules
+    assert '("você")' in rules
+    # O modelo antigo (lista fixa e 3ª pessoa) agora é proibido.
+    assert 'NÃO use: "Procedimentos realizados"' in rules
+    assert "Nunca fale\n  do cliente em 3ª pessoa" in rules
+    # Fidelidade aos fatos continua obrigatória.
+    assert "Não invente ações" in rules
+    assert "Não diga que resolveu sem evidência" in rules
+
+
+def test_tamanho_do_registro_entra_nas_regras():
+    from jdrel.services.sgd import LENGTH_INSTRUCTIONS, sgd_instructions
+
+    for mode, text in LENGTH_INSTRUCTIONS.items():
+        assert text in sgd_instructions(text), mode
