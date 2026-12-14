@@ -13,7 +13,7 @@ function openAdmin() {
   setAdminTab(state.adminTab || 'users');
   loadAdminData();
   stopAdminRefresh();
-  state.adminTimer = setInterval(() => { if (document.visibilityState === 'visible') loadAdminUsers(true); }, 15000);
+  state.adminTimer = setInterval(() => { if (document.visibilityState === 'visible' && presenceActive()) loadAdminUsers(true); }, 15000);
 }
 function setAdminTab(tab) {
   state.adminTab = tab;
