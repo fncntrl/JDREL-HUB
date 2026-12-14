@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 
 from jdrel.config import DEFAULT_GEMINI_LIVE_MODEL, DEFAULT_GROQ_MODEL, GEMINI_LIVE_WS_URL, MAX_AUDIO_MB, MAX_VIDEO_MB, STORAGE_DIR, log, utc_now
 from jdrel.database import db, insert_segments, load_segments, write_audit
-from jdrel.deps import attendance_row, get_current_user, limit_ai_calls
+from jdrel.deps import attendance_row, get_current_user, limit_ai_calls, require_admin
 from jdrel.http_client import get_http_client
 from jdrel.schemas import FramesInput, LiveSegmentsInput
 from jdrel.services.media import AUDIO_MEDIA_KINDS, MEDIA_KINDS, media_file
@@ -478,8 +478,11 @@ def upload_attendance_file(
 def get_attendance_media(
     attendance_id: str,
     kind: str,
-    user: dict[str, str] = Depends(get_current_user),
+    user: dict[str, str] = Depends(require_admin),
 ):
+    """Áudios e gravação completos: só administradores (a tela, para a equipe,
+    sai por /api/procedures/{id}/screen). Durante o atendimento, o técnico
+    ouve as prévias direto do navegador."""
     if kind not in MEDIA_KINDS:
         raise HTTPException(status_code=404, detail="Mídia não encontrada.")
 

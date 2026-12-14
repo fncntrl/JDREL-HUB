@@ -164,7 +164,7 @@ def test_excluir_em_lote(admin, attendance, tech):
     # O administrador apaga os selecionados, menos o que está sendo gravado.
     response = admin.post("/api/attendances/bulk-delete", json={"ids": mine, "exclude_ids": [mine[0]]})
     assert response.json()["deleted"] == 2
-    assert tech_client.get(f"/api/attendances/{mine[0]}").status_code == 200
+    assert admin.get(f"/api/attendances/{mine[0]}").status_code == 200
     assert admin.get(f"/api/attendances/{keep}").status_code == 200
 
     assert admin.post("/api/attendances/bulk-delete", json={"ids": []}).status_code == 400

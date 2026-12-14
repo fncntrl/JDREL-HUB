@@ -1,7 +1,7 @@
 // Base de Procedimentos: histórico de toda a equipe em cards, agrupado pela
 // fila do módulo (ou de quem atendeu, se o módulo não tem fila). Cada atendimento
 // encerrado aparece para todos, com a gravação da tela e o registro SGD;
-// abrir completo (áudios e transcrição) é do dono e do administrador;
+// abrir completo (áudios e transcrição) é só do administrador;
 // excluir, só do administrador.
 
 const procState = { items: [], total: 0, page: 1, perPage: 30, q: '', module: '', modules: [], queue: '', groups: [], preview: 6, canDelete: false, selected: new Set(), timer: null, modalId: null, returnFocus: null, detail: null };

@@ -280,8 +280,10 @@ def bulk_delete_attendances(
 @router.get("/api/attendances/{attendance_id}")
 def get_attendance(
     attendance_id: str,
-    user: dict[str, str] = Depends(get_current_user),
+    user: dict[str, str] = Depends(require_admin),
 ):
+    """Atendimento completo (transcrição, análise, áudios): só administradores.
+    Os técnicos veem o registro SGD e a gravação da tela pela Base."""
     row = attendance_row(
         attendance_id,
         user,
@@ -580,7 +582,7 @@ def _query_procedures(
         item["queues"] = by_module.get(fold(item["sgd_module"])) or queues_by_user.get(author_id, [])
         item["mine"] = mine
         # Abrir completo (gravações e transcrição): só o dono e o admin.
-        item["can_open"] = mine or is_admin
+        item["can_open"] = is_admin
         items.append(item)
 
     return total, items
@@ -705,7 +707,7 @@ def get_procedure(
         "sgd_subject": row["sgd_subject"] or "",
         "sgd_question": row["sgd_question"] or "",
         "mine": mine,
-        "can_open": mine or user["role"] == "admin",
+        "can_open": user["role"] == "admin",
         "ai_running": ai_running(attendance_id),
         "screen": {
             "url": f"/api/procedures/{attendance_id}/screen",
