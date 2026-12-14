@@ -21,6 +21,7 @@ from jdrel.deps import attendance_row, get_current_user, require_admin
 from jdrel.schemas import BulkDeleteInput, SgdSaveInput, SgdSummaryInput
 from jdrel.services.central import _attendance_links, _links_summary
 from jdrel.services.media import media_file, media_summary
+from jdrel.services.ai_jobs import ai_running
 from jdrel.services.modules import canonical_module, known_modules, module_queues
 from jdrel.services.transcription import _transcription_locks
 from jdrel.utils import MEDIA_SUFFIXES, safe_json
@@ -308,6 +309,7 @@ def get_attendance(
         "sgd_question": row["sgd_question"],
         "central_links": _links_summary(_attendance_links(row)),
         "notes": row["notes"],
+        "ai_running": ai_running(attendance_id),
     }
 
 
@@ -574,6 +576,7 @@ def _query_procedures(
         item["has_sgd"] = bool(item["has_sgd"])
         item["has_screen"] = media_file(item["id"], "screen_recording") is not None
         item["has_thumb"] = _first_frame(item["id"]) is not None
+        item["ai_running"] = ai_running(item["id"])
         item["queues"] = by_module.get(fold(item["sgd_module"])) or queues_by_user.get(author_id, [])
         item["mine"] = mine
         # Abrir completo (gravações e transcrição): só o dono e o admin.
@@ -703,6 +706,7 @@ def get_procedure(
         "sgd_question": row["sgd_question"] or "",
         "mine": mine,
         "can_open": mine or user["role"] == "admin",
+        "ai_running": ai_running(attendance_id),
         "screen": {
             "url": f"/api/procedures/{attendance_id}/screen",
             "bytes": screen.stat().st_size,

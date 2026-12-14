@@ -200,3 +200,23 @@ def test_agrupado_pela_fila_de_quem_atendeu(admin, attendance, make_user):
     # Pesquisa vale dentro dos grupos.
     vazio = tech_x.get("/api/procedures/groups", params={"q": "zzz-nada-zzz"}).json()
     assert all(g["total"] == 0 for g in vazio["groups"])
+
+
+def test_avisa_quando_a_ia_ainda_esta_gerando(attendance, make_user):
+    """Página recarregada no meio da geração: a tela sabe que a IA ainda
+    trabalha e espera, em vez de mostrar "sem registro"."""
+    from jdrel.services.ai_jobs import ai_job
+
+    _, tech = make_user()
+    _, colega = make_user()
+    attendance_id = attendance(client=tech)
+    assert tech.post(f"/api/attendances/{attendance_id}/finish", json={}).status_code == 200
+
+    with ai_job(attendance_id):
+        assert tech.get(f"/api/attendances/{attendance_id}").json()["ai_running"] is True
+        assert colega.get(f"/api/procedures/{attendance_id}").json()["ai_running"] is True
+        item = next(i for i in _ids(colega)["items"] if i["id"] == attendance_id)
+        assert item["ai_running"] is True
+
+    assert tech.get(f"/api/attendances/{attendance_id}").json()["ai_running"] is False
+    assert colega.get(f"/api/procedures/{attendance_id}").json()["ai_running"] is False

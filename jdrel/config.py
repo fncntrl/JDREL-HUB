@@ -35,6 +35,11 @@ DEFAULT_GEMINI_FALLBACKS = (
 GEMINI_CALL_TIMEOUT = float(os.getenv("GEMINI_CALL_TIMEOUT", "75"))
 
 
+# Registro SGD: tempo máximo do modelo principal antes do reserva (o normal
+# é ~15 s; com o Google sobrecarregado ele passava de 75 s).
+GEMINI_PRIMARY_TIMEOUT = float(os.getenv("GEMINI_PRIMARY_TIMEOUT", "40"))
+
+
 # Nível de raciocínio da análise, do SGD e da validação ("low" é mais rápido).
 AI_THINKING_LEVEL = os.getenv("AI_THINKING_LEVEL", "low").strip().lower() or None
 
