@@ -7,7 +7,11 @@
 const procState = { items: [], total: 0, page: 1, perPage: 30, q: '', module: '', modules: [], queue: '', groups: [], preview: 6, canDelete: false, selected: new Set(), timer: null, modalId: null, returnFocus: null, detail: null };
 function procLabel(item) { return new Date(item.started_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); }
 function procInitials(name) { return String(name || '?').replace(/\(.*\)/, '').trim().split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?'; }
-function procTitle(item) { return item.sgd_subject || (item.status === 'finalizado' ? 'Atendimento sem registro SGD' : 'Atendimento em andamento'); }
+function procTitle(item) {
+  if (item.sgd_subject) return item.sgd_subject;
+  if (item.ai_running) return 'Gerando o registro SGD…';
+  return item.status === 'finalizado' ? 'Atendimento sem registro SGD' : 'Atendimento em andamento';
+}
 // Abas: "Todas" (uma seção por fila) ou uma fila só, com páginas.
 async function loadProcedures() {
   $('procGrid').innerHTML = '<div class="loading-line">Carregando atendimentos…</div>';
@@ -120,7 +124,9 @@ function updateProcBulk() {
 function procRecordHtml(d) {
   const question = d.sgd_question ? `<div class="proc-field"><small>DÚVIDA DO CLIENTE</small><p>${escapeHtml(d.sgd_question)}</p></div>` : '';
   const topic = [d.sgd_module, d.sgd_subject].filter(Boolean).map(escapeHtml).join(' › ');
-  const text = d.sgd_text ? `<pre class="proc-sgd">${escapeHtml(d.sgd_text)}</pre>` : '<div class="knowledge-empty">Este atendimento ainda não tem registro SGD.</div>';
+  const text = d.sgd_text ? `<pre class="proc-sgd">${escapeHtml(d.sgd_text)}</pre>`
+    : d.ai_running ? '<div class="knowledge-empty">A IA ainda está gerando o registro deste atendimento. Ele aparece aqui sozinho quando ficar pronto.</div>'
+      : '<div class="knowledge-empty">Este atendimento ainda não tem registro SGD.</div>';
   const actions = [
     d.sgd_text ? '<button type="button" class="btn btn-secondary btn-mini" data-proc-copy>Copiar registro</button>' : '',
     d.can_open ? `<button type="button" class="btn btn-quiet btn-mini" data-open-attendance="${d.id}">Abrir completo</button>` : '',
@@ -148,9 +154,28 @@ async function openProcedure(id) {
       ? `<video controls playsinline preload="metadata" src="${escapeHtml(d.screen.url)}" ${d.thumb_url ? `poster="${escapeHtml(d.thumb_url)}"` : ''}></video><small class="muted">Gravação da tela · ${fmtDuration(d.screen.duration || d.duration_seconds || 0)} · ${fmtBytes(d.screen.bytes)}</small>`
       : '<div class="proc-modal-nomedia">Este atendimento não tem gravação da tela.</div>';
     $('procModalRecord').innerHTML = procRecordHtml(d);
+    if (d.ai_running && !d.sgd_text) waitProcedureAi(id);
   } catch (error) {
     $('procModalTitle').textContent = 'Atendimento';
     $('procModalRecord').innerHTML = `<div class="loading-line">${escapeHtml(error.message)}</div>`;
+  }
+}
+// A IA ainda está gerando o registro deste atendimento: confere a cada 5 s
+// enquanto a janela estiver aberta e mostra o registro quando ficar pronto.
+async function waitProcedureAi(id) {
+  for (let i = 0; i < 72 && procState.modalId === id; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    if (procState.modalId !== id) return;
+    let d;
+    try { d = await api(`/api/procedures/${encodeURIComponent(id)}`); } catch (_) { continue; }
+    if (procState.modalId !== id) return;
+    if (!d.ai_running || d.sgd_text) {
+      procState.detail = d;
+      $('procModalTitle').textContent = d.sgd_subject || 'Atendimento';
+      $('procModalRecord').innerHTML = procRecordHtml(d);
+      loadProcedures();
+      return;
+    }
   }
 }
 function closeProcedure() {
@@ -301,6 +326,7 @@ async function openAttendance(id) {
     state.articles = data.articles || [];
     state.centralTerms = [];
     state.analysisPromise = null;
+    state.serverAiPromise = null;
     state.autoSgdFresh = false;
     state.analyzedNotes = data.notes || '';
     $('technicianNotes').value = data.notes || '';
@@ -348,5 +374,6 @@ async function openAttendance(id) {
       $('screenSourceLabel').textContent = 'Atendimento salvo · sem gravação da tela';
     }
     showView('support');
+    if (data.ai_running && !data.sgd_text) waitServerAi(data.id);
   } catch (error) { toast(error.message, 'error'); }
 }

@@ -2,6 +2,7 @@
 
 // Análise do atendimento. Roda sozinha ao encerrar e antes de gerar o SGD;
 // o botão "Reanalisar" permite refazer. Nunca roda duas vezes ao mesmo tempo.
+const SLOW_AI_TEXT = 'O Gemini está mais lento que o normal agora. O registro pode levar até 2 minutos: não recarregue a página. Se recarregar, ele aparece quando ficar pronto.';
 const SGD_PLACEHOLDER = 'O procedimento de resolução pronto para colar no SGD aparecerá aqui (sem repetir a dúvida)...';
 function runAnalysis({ auto = false, withSgd = false } = {}) {
   if (!state.attendanceId) { toast('Inicie um atendimento antes de analisar.', 'error'); return Promise.resolve(false); }
@@ -19,6 +20,13 @@ function runAnalysis({ auto = false, withSgd = false } = {}) {
   $('analysisResult').innerHTML = `<div class="empty-state compact"><span>◌</span><b>Gemini analisando o atendimento…</b><small>${state.pendingAudio ? 'Transcrevendo o áudio salvo e depois cruzando' : 'Cruzando'} transcrição, notas e quadros de tela, e buscando o artigo correspondente na Central de Soluções. Você já pode clicar em Gerar registro SGD.</small></div>`;
   const token = {};
   state.analysisToken = token;
+  // Demorando mais que o normal (Google sobrecarregado): avisa para esperar.
+  const slowTimer = setTimeout(() => {
+    if (state.analysisToken !== token || state.attendanceId !== attendanceId) return;
+    const small = $('analysisResult').querySelector('.empty-state small');
+    if (small) small.textContent = SLOW_AI_TEXT;
+    if (withSgd && !$('sgdOutput').value.trim()) $('sgdOutput').placeholder = SLOW_AI_TEXT;
+  }, 25000);
   state.analysisPromise = (async () => {
     try {
       const result = await api(`/api/attendances/${attendanceId}/analyze`, { method: 'POST', body: { notes, with_sgd: withSgd } });
@@ -63,6 +71,7 @@ function runAnalysis({ auto = false, withSgd = false } = {}) {
       toast(error.message, 'error');
       return false;
     } finally {
+      clearTimeout(slowTimer);
       if (state.attendanceId === attendanceId && !state.generating) $('sgdOutput').placeholder = SGD_PLACEHOLDER;
       if (state.analysisToken === token) state.analysisPromise = null;
       if (state.attendanceId === attendanceId) $('analyzeBtn').disabled = false;
@@ -94,6 +103,52 @@ function renderAnalysis(data) {
   ];
   $('analysisResult').innerHTML = centralRefsHtml() + `<div class="analysis-block">${sections.filter(([, value]) => value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && !value.length)).map(([title, value]) => `<div class="analysis-field"><b>${escapeHtml(title)}</b>${Array.isArray(value) ? `<ul>${value.map((item) => `<li>${escapeHtml(typeof item === 'string' ? item : JSON.stringify(item))}</li>`).join('')}</ul>` : `<p>${escapeHtml(typeof value === 'string' ? value : JSON.stringify(value))}</p>`}</div>`).join('')}</div>`;
 }
+
+// Atendimento aberto com a IA ainda trabalhando no servidor (a página foi
+// recarregada, ou foi aberto pela Base): mostra "gerando" e confere a cada
+// 5 s; quando termina, preenche o registro e a análise sozinho.
+function waitServerAi(attendanceId) {
+  state.serverAiPromise = (async () => {
+    $('aiState').className = 'state-pill state-warn';
+    $('aiState').innerHTML = '<i></i> Gerando registro';
+    $('sgdState').className = 'state-pill state-warn';
+    $('sgdState').innerHTML = '<i></i> Gerando…';
+    $('sgdOutput').placeholder = 'A IA ainda está gerando o registro deste atendimento. Ele aparece aqui sozinho quando ficar pronto.';
+    $('analysisResult').innerHTML = '<div class="empty-state compact"><span>◌</span><b>A IA ainda está trabalhando neste atendimento…</b><small>O registro e a análise aparecem aqui sozinhos quando ficarem prontos. Não é preciso clicar em Gerar.</small></div>';
+    $('generateBtn').disabled = true;
+    let data = null;
+    for (let i = 0; i < 72 && state.attendanceId === attendanceId; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      if (state.attendanceId !== attendanceId) return;
+      try { data = await api(`/api/attendances/${attendanceId}`); } catch (_) { continue; }
+      if (!data.ai_running) break;
+    }
+    if (state.attendanceId !== attendanceId || !data) return;
+    $('generateBtn').disabled = false;
+    $('sgdOutput').placeholder = SGD_PLACEHOLDER;
+    state.analysis = data.analysis || {};
+    state.articles = data.articles || [];
+    if (Object.keys(state.analysis).length) renderAnalysis(state.analysis);
+    else $('analysisResult').innerHTML = '<div class="knowledge-empty">Sem análise salva.</div>';
+    if (data.sgd_text && !$('sgdOutput').value.trim()) {
+      state.autoSgdFresh = true;
+      await applySgdResult({ registro: data.sgd_text, modulo: data.sgd_module, assunto: data.sgd_subject, duvida: data.sgd_question }, 'Registro SGD pronto. Revise antes de copiar.');
+      $('aiState').className = 'state-pill state-live';
+      $('aiState').innerHTML = '<i></i> Registro pronto';
+      refreshStatus();
+    } else {
+      $('aiState').className = 'state-pill state-warn';
+      $('aiState').innerHTML = '<i></i> Aguardando';
+      $('sgdState').className = 'state-pill state-warn';
+      $('sgdState').innerHTML = '<i></i> Não gerado · clique em Gerar';
+    }
+  })().finally(() => { state.serverAiPromise = null; });
+  return state.serverAiPromise;
+}
+// Fechar ou recarregar a página com a IA gerando: o navegador pergunta antes.
+window.addEventListener('beforeunload', (event) => {
+  if (state.analysisPromise || state.generating) { event.preventDefault(); event.returnValue = ''; }
+});
 
 // Mostra um registro SGD (gerado agora ou automaticamente ao encerrar).
 async function applySgdResult(result, message) {
@@ -135,6 +190,11 @@ async function generateRegister(mode = 'normal') {
   $('generateBtn').disabled = true;
   $('shortBtn').disabled = true; $('didacticBtn').disabled = true;
   try {
+    // 0) A IA do servidor ainda está gerando (página recarregada no meio): espera.
+    if (state.serverAiPromise) {
+      await state.serverAiPromise;
+      if ($('sgdOutput').value.trim()) return;
+    }
     // 1) Análise em andamento (ex.: automática ao encerrar): espera.
     if (state.analysisPromise) {
       $('sgdState').className = 'state-pill state-warn';

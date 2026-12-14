@@ -10,10 +10,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
-from jdrel.config import AI_THINKING_LEVEL, log
+from jdrel.config import AI_THINKING_LEVEL, GEMINI_PRIMARY_TIMEOUT, log
 from jdrel.database import db, load_segments, write_audit
 from jdrel.deps import attendance_row, get_current_user, limit_ai_calls
 from jdrel.schemas import AnalyzeInput, CentralLinksInput, GenerateInput, ValidateInput
+from jdrel.services.ai_jobs import ai_job
 from jdrel.services.central import CENTRAL_HOST, _attendance_links, _links_summary, _save_attendance_links, central_auto_search_enabled, central_candidates, central_codes, central_local_first_enabled, fetch_central_article, linked_central_docs, local_central_search, local_central_terms, search_and_store, upsert_central_doc
 from jdrel.services.gemini import _gemini_used_model, extract_json, gemini_call, gemini_model
 from jdrel.services.knowledge import knowledge_candidates, knowledge_count, knowledge_docs_by_ids
@@ -21,6 +22,11 @@ from jdrel.services.modules import module_choices
 from jdrel.services.sgd import LENGTH_INSTRUCTIONS, save_generated_sgd, sgd_instructions
 from jdrel.services.transcription import transcribe_pending_with_gemini, transcript_as_text
 from jdrel.utils import attendance_dir, safe_json
+
+# Registro SGD (análise, geração, validação): se o modelo principal passar de
+# 40 s (o normal é 15 s), vai para o reserva, que pensa menos e responde em
+# poucos segundos. Sem isso, com o Google sobrecarregado, eram 2 min ou mais.
+SGD_CALL_OPTIONS = {"primary_timeout": GEMINI_PRIMARY_TIMEOUT, "fallback_thinking": "minimal"}
 
 router = APIRouter()
 
@@ -30,6 +36,15 @@ async def analyze_attendance(
     attendance_id: str,
     payload: AnalyzeInput,
     user: dict[str, str] = Depends(get_current_user),
+):
+    with ai_job(attendance_id):
+        return await _analyze_attendance(attendance_id, payload, user)
+
+
+async def _analyze_attendance(
+    attendance_id: str,
+    payload: AnalyzeInput,
+    user: dict[str, str],
 ):
     limit_ai_calls(user)
     attendance = await run_in_threadpool(attendance_row, attendance_id, user)
@@ -206,6 +221,7 @@ objeto "sgd".
         frames,
         thinking=AI_THINKING_LEVEL,
         label="análise + SGD" if payload.with_sgd else "análise",
+        **SGD_CALL_OPTIONS,
     )
 
     analysis = extract_json(raw)
@@ -345,6 +361,15 @@ async def generate_sgd(
     payload: GenerateInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
+    with ai_job(attendance_id):
+        return await _generate_sgd(attendance_id, payload, user)
+
+
+async def _generate_sgd(
+    attendance_id: str,
+    payload: GenerateInput,
+    user: dict[str, str],
+):
     limit_ai_calls(user)
     row = await run_in_threadpool(attendance_row, attendance_id, user)
     segments = await run_in_threadpool(load_segments, attendance_id)
@@ -454,7 +479,7 @@ NOTAS DO TÉCNICO:
 {payload.notes or row['notes'] or '(nenhuma)'}
 """
 
-    raw = await gemini_call(prompt, thinking=AI_THINKING_LEVEL, label="geração SGD")
+    raw = await gemini_call(prompt, thinking=AI_THINKING_LEVEL, label="geração SGD", **SGD_CALL_OPTIONS)
 
     saved = await run_in_threadpool(
         save_generated_sgd,
@@ -517,7 +542,7 @@ TRANSCRIÇÃO:
 {transcript_as_text(segments)}
 """
 
-    raw = await gemini_call(prompt, thinking=AI_THINKING_LEVEL, label="validação")
+    raw = await gemini_call(prompt, thinking=AI_THINKING_LEVEL, label="validação", **SGD_CALL_OPTIONS)
 
     validation = extract_json(raw)
 

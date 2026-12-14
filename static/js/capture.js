@@ -55,7 +55,7 @@ async function startCapture() {
   state.liveTranscribers = {};
   state.interim = {};
   state.analysis = null;
-  state.articles = []; state.centralTerms = []; state.analyzedNotes = ''; state.analysisPromise = null; state.autoSgdFresh = false;
+  state.articles = []; state.centralTerms = []; state.analyzedNotes = ''; state.analysisPromise = null; state.serverAiPromise = null; state.autoSgdFresh = false;
   state.capturedFrames = [];
   state.lastFramePixels = null;
   state.lastFrameSecond = 0;

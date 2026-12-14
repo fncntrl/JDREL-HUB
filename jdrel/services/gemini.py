@@ -91,11 +91,15 @@ async def gemini_call(
     label: str = "gemini",
     timeout: float = GEMINI_CALL_TIMEOUT,
     max_models: int | None = None,
+    primary_timeout: float | None = None,
+    fallback_thinking: str | None = None,
 ) -> str:
     """Chama o Gemini. Se o modelo configurado estiver sobrecarregado (503),
     sem cota (429), indisponível ou demorar mais que `timeout`, tenta os
     modelos reserva em sequência. thinking ("low", "medium") limita o
-    raciocínio interno do modelo."""
+    raciocínio interno do modelo. primary_timeout limita a espera pelo
+    modelo configurado (o reserva vem logo); fallback_thinking é o nível de
+    raciocínio dos modelos reserva (ex.: "minimal", bem mais rápido)."""
     api_key = await run_in_threadpool(
         effective_setting,
         "GEMINI_API_KEY",
@@ -121,6 +125,7 @@ async def gemini_call(
         parts.extend(extra_parts)
 
     chain = gemini_model_chain()
+    configured = chain[0] if chain else ""
     # Modelos que falharam há pouco ficam fora da fila por 5 min: sem isso, toda
     # chamada esperava de novo o modelo travado (até 75 s) antes do reserva.
     now = time.monotonic()
@@ -137,14 +142,21 @@ async def gemini_call(
         last = index == len(chain) - 1
         attempt_started = time.monotonic()
 
+        # O último modelo da fila recebe mais tempo antes de desistir.
+        model_timeout = timeout * 2 if last else timeout
+        model_thinking = thinking
+        if model == configured and primary_timeout and not last:
+            model_timeout = min(model_timeout, primary_timeout)
+        if model != configured and fallback_thinking and thinking:
+            model_thinking = fallback_thinking
+
         try:
             result = await _gemini_request(
                 api_key,
                 model,
                 parts,
-                thinking,
-                # O último modelo da fila recebe mais tempo antes de desistir.
-                timeout * 2 if last else timeout,
+                model_thinking,
+                model_timeout,
             )
         except _GeminiRetryable as exc:
             failures.append(f"{model}: {exc}")
@@ -166,7 +178,7 @@ async def gemini_call(
             label,
             model,
             time.monotonic() - started,
-            thinking or "padrão",
+            model_thinking or "padrão",
         )
         return result
 
@@ -198,8 +210,8 @@ GEMINI_MODEL_COOLDOWN = 300
 _model_cooldown: dict[str, float] = {}
 
 
-# Modelos que recusaram thinkingConfig: não envia de novo para eles.
-_thinking_unsupported: set[str] = set()
+# (modelo, nível) que recusaram o thinkingConfig: não envia de novo.
+_thinking_unsupported: set[tuple[str, str]] = set()
 
 
 def gemini_model_chain() -> list[str]:
@@ -233,7 +245,7 @@ async def _gemini_request(
         "responseMimeType": "application/json",
     }
 
-    if thinking and model not in _thinking_unsupported:
+    if thinking and (model, thinking) not in _thinking_unsupported:
         generation_config["thinkingConfig"] = {"thinkingLevel": thinking}
 
     # Uma nova tentativa rápida no mesmo modelo para picos de 1-2 s;
@@ -261,7 +273,7 @@ async def _gemini_request(
             and "thinkingConfig" in generation_config
             and "thinking" in response.text.lower()
         ):
-            _thinking_unsupported.add(model)
+            _thinking_unsupported.add((model, thinking))
             generation_config.pop("thinkingConfig")
             continue
 
