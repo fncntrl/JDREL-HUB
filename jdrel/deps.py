@@ -108,6 +108,7 @@ def get_current_user(request: Request) -> dict[str, str]:
                 u.email,
                 u.full_name,
                 u.role,
+                u.onboarded_at,
                 p.name AS profile_name,
                 s.expires_at
             FROM web_sessions s
@@ -144,6 +145,8 @@ def get_current_user(request: Request) -> dict[str, str]:
         "full_name": row["full_name"] or "",
         "role": row["role"],
         "profile_name": row["profile_name"] or "",
+        # Conta nova: mostra o "como usar" e pede a fila no primeiro acesso.
+        "needs_onboarding": not row["onboarded_at"],
     }
 
 

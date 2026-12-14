@@ -329,6 +329,17 @@ def _migration_14_login_known_ips(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_15_onboarding(conn: sqlite3.Connection) -> None:
+    """Boas-vindas do primeiro acesso (como usar o site + escolher a fila).
+    Quem já usava o site conta como já apresentado; só contas novas veem."""
+    conn.executescript(
+        """
+        ALTER TABLE users ADD COLUMN onboarded_at TEXT;
+        UPDATE users SET onboarded_at = created_at;
+        """
+    )
+
+
 MIGRATIONS = [
     _migration_1_transcript_segments,
     _migration_2_knowledge_fts,
@@ -344,6 +355,7 @@ MIGRATIONS = [
     _migration_12_user_deleted,
     _migration_13_email_verification,
     _migration_14_login_known_ips,
+    _migration_15_onboarding,
 ]
 
 
@@ -520,9 +532,10 @@ def init_db() -> None:
                 conn.execute(
                     """
                     INSERT INTO users(
-                        id, username, password_hash, role, profile_id, created_at
+                        id, username, password_hash, role, profile_id, created_at,
+                        onboarded_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(uuid.uuid4()),
@@ -530,6 +543,8 @@ def init_db() -> None:
                         hash_password(password),
                         "admin",
                         "admin",
+                        utc_now(),
+                        # O administrador de recuperação não passa pelas boas-vindas.
                         utc_now(),
                     ),
                 )
