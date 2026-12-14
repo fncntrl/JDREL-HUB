@@ -107,4 +107,5 @@ def test_modulo_e_assunto_pelo_problema_principal():
         assert "PROBLEMA PRINCIPAL" in rules
         assert "NÃO mudam o módulo" in rules
         assert "Agente de Comunicação" in rules and "Utilitários" in rules
+        assert "OnBalance) → OnBalance" in rules
         assert "problema principal (o mesmo do 'modulo')" in rules
