@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 
 from jdrel.config import DEFAULT_GEMINI_LIVE_MODEL, DEFAULT_GROQ_MODEL, GEMINI_LIVE_WS_URL, MAX_AUDIO_MB, MAX_VIDEO_MB, STORAGE_DIR, log, utc_now
 from jdrel.database import db, insert_segments, load_segments, write_audit
-from jdrel.deps import attendance_row, get_current_user, limit_ai_calls, require_admin
+from jdrel.deps import attendance_row, editable_attendance_row, get_current_user, limit_ai_calls, require_admin
 from jdrel.http_client import get_http_client
 from jdrel.schemas import FramesInput, LiveSegmentsInput
 from jdrel.services.media import AUDIO_MEDIA_KINDS, MEDIA_KINDS, media_file
@@ -55,7 +55,7 @@ async def transcribe_chunk(
             detail="Tempo ou número do trecho inválido.",
         )
 
-    await run_in_threadpool(attendance_row, attendance_id, user)
+    await run_in_threadpool(editable_attendance_row, attendance_id, user)
 
     # Lê no máximo o limite + 1 byte: um trecho gigante não vai inteiro
     # para a memória antes de ser recusado.
@@ -298,7 +298,7 @@ def save_frames(
     payload: FramesInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
-    attendance_row(attendance_id, user)
+    editable_attendance_row(attendance_id, user)
 
     folder = attendance_dir(attendance_id) / "frames"
     folder.mkdir(parents=True, exist_ok=True)
@@ -373,7 +373,7 @@ def upload_attendance_file(
     if not math.isfinite(duration):
         duration = 0.0
 
-    attendance_row(attendance_id, user)
+    editable_attendance_row(attendance_id, user)
 
     suffix = media_suffix(
         file.filename or "media.webm",
@@ -522,7 +522,7 @@ async def create_live_token(
     A chave do Gemini nunca sai do servidor; o token só permite iniciar
     uma sessão de transcrição com a configuração travada abaixo.
     """
-    await run_in_threadpool(attendance_row, attendance_id, user)
+    await run_in_threadpool(editable_attendance_row, attendance_id, user)
     limit_ai_calls(user)
 
     api_key = await run_in_threadpool(
@@ -592,7 +592,7 @@ def save_live_segments(
     payload: LiveSegmentsInput,
     user: dict[str, str] = Depends(get_current_user),
 ):
-    attendance_row(attendance_id, user)
+    editable_attendance_row(attendance_id, user)
 
     segments = [
         segment.model_dump()
@@ -612,7 +612,7 @@ async def transcribe_pending(
     attendance_id: str,
     user: dict[str, str] = Depends(get_current_user),
 ):
-    await run_in_threadpool(attendance_row, attendance_id, user)
+    await run_in_threadpool(editable_attendance_row, attendance_id, user)
 
     result = await transcribe_pending_with_gemini(attendance_id, user["id"])
 

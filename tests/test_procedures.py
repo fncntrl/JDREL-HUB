@@ -225,3 +225,42 @@ def test_avisa_quando_a_ia_ainda_esta_gerando(admin, attendance, make_user):
 
     assert admin.get(f"/api/attendances/{attendance_id}").json()["ai_running"] is False
     assert colega.get(f"/api/procedures/{attendance_id}").json()["ai_running"] is False
+
+
+def test_tecnico_tem_1_hora_para_mexer_no_atendimento_encerrado(admin, attendance, make_user):
+    """Depois de 1 hora do encerramento, o técnico não altera mais o
+    atendimento, não chama a IA nele e não lê a transcrição de novo (o
+    completo é só do administrador). Dentro da hora, termina o registro."""
+    from datetime import datetime, timedelta, timezone
+    from jdrel.database import db
+
+    _, tech = make_user()
+    attendance_id = _encerrado(tech, attendance)
+
+    # Dentro da 1 hora: ainda ajusta o registro.
+    assert tech.put(f"/api/attendances/{attendance_id}/sgd", json={"sgd_text": "1. Ajustado."}).status_code == 200
+
+    old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    with db() as conn:
+        conn.execute("UPDATE attendances SET ended_at = ? WHERE id = ?", (old, attendance_id))
+
+    blocked = [
+        tech.put(f"/api/attendances/{attendance_id}/sgd", json={"sgd_text": "trocado"}),
+        tech.put(f"/api/attendances/{attendance_id}/sgd-summary", json={"module": "Folha", "subject": "x", "question": "y"}),
+        tech.post(f"/api/attendances/{attendance_id}/analyze", json={"notes": "n", "with_sgd": False}),
+        tech.post(f"/api/attendances/{attendance_id}/generate", json={"mode": "normal", "notes": ""}),
+        tech.post(f"/api/attendances/{attendance_id}/transcribe-pending"),
+        tech.post(f"/api/attendances/{attendance_id}/frames", json={"frames": [{"second": 1, "data_url": PNG_1PX}]}),
+        tech.post(f"/api/attendances/{attendance_id}/files/screen_recording", files={"file": ("tela.webm", WEBM, "video/webm")}),
+        tech.post(f"/api/attendances/{attendance_id}/live-segments", json={"source": "cliente", "segments": []}),
+    ]
+    assert [r.status_code for r in blocked] == [403] * len(blocked), [r.text[:80] for r in blocked]
+    assert "mais de 1 hora" in blocked[0].json()["detail"]
+
+    # A equipe continua vendo o registro na Base; o encerrar de novo não reabre a hora.
+    assert tech.get(f"/api/procedures/{attendance_id}").json()["sgd_text"] == "1. Ajustado."
+    assert tech.post(f"/api/attendances/{attendance_id}/finish", json={}).status_code == 200
+    assert tech.put(f"/api/attendances/{attendance_id}/sgd", json={"sgd_text": "de novo"}).status_code == 403
+
+    # O administrador continua podendo alterar.
+    assert admin.put(f"/api/attendances/{attendance_id}/sgd", json={"sgd_text": "1. Revisado pelo admin."}).status_code == 200

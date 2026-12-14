@@ -256,7 +256,6 @@ def login(payload: LoginInput, request: Request):
         identifier = normalize_email(identifier)
 
     ip = client_ip(request)
-    # DIAGNÓSTICO TEMPORÁRIO (auditoria, M3): remover depois de confirmar o IP real.
     keys = _login_keys(request, identifier)
     blocked = _login_blocked(keys)
     user_key = keys[-1][0]

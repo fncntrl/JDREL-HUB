@@ -158,3 +158,36 @@ def attendance_row(
         )
 
     return row
+
+
+# Depois de encerrado, o técnico ainda tem 1 hora para terminar o registro
+# (o site envia a gravação e gera o SGD logo após o "Encerrar"). Passado esse
+# tempo, alterar o atendimento, chamar a IA nele ou ler a transcrição de novo
+# é só do administrador, que é quem abre o atendimento completo.
+EDIT_WINDOW_SECONDS = 60 * 60
+
+
+def editable_attendance_row(
+    attendance_id: str,
+    user: dict[str, str],
+) -> sqlite3.Row:
+    row = attendance_row(attendance_id, user)
+
+    if user["role"] == "admin" or row["status"] != "finalizado" or not row["ended_at"]:
+        return row
+
+    ended = datetime.fromisoformat(row["ended_at"])
+
+    if ended.tzinfo is None:
+        ended = ended.replace(tzinfo=timezone.utc)
+
+    if (datetime.now(timezone.utc) - ended).total_seconds() > EDIT_WINDOW_SECONDS:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Este atendimento foi encerrado há mais de 1 hora: o registro "
+                "fica na Base de Procedimentos e só um administrador pode alterá-lo."
+            ),
+        )
+
+    return row
